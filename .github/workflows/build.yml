@@ -94,6 +94,7 @@ jobs:
           for i in $(seq 1 60); do kill -0 $PID 2>/dev/null || break; sleep 1; done
           kill $PID 2>/dev/null || true
           ls -la screenshot-macos.png
+          echo "B64BEGIN screenshot-macos.png"; base64 -i screenshot-macos.png | fold -w 76 | sed 's/^/B64 /'; echo "B64END"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -38,3 +38,7 @@ test -f /usr/share/icons/hicolor/scalable/apps/io.github.thisismade.mail1.svg
 MAIL1_SCREENSHOT="$PWD/installed-${ID}.png" timeout 90 \
   dbus-run-session -- xvfb-run -a -s "-screen 0 1700x1100x24" thisismade-mail-1 --demo
 ls -la dist *.png
+
+# Screenshot zusätzlich als Text ins Log (zum Ansehen ohne Artefakt-Download)
+set +x
+echo "B64BEGIN $SHOT"; base64 "$SHOT" | sed 's/^/B64 /'; echo "B64END"
