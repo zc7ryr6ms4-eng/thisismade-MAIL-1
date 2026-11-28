@@ -1147,6 +1147,7 @@ fn drain(rx: &async_channel::Receiver<Tagged>) -> Vec<Ev> {
 
 fn check(ok: bool, what: &str, log: &mut Vec<String>) -> Result<(), String> {
     if ok {
+        println!("ok   {what}");
         log.push(format!("ok   {what}"));
         Ok(())
     } else {
@@ -1217,6 +1218,7 @@ pub fn selftest_imap(spec: &str) -> Result<String, String> {
         match connect(&st, pw) {
             Ok(mut s) => {
                 let _ = s.logout();
+                println!("ok   STARTTLS: verschlüsselt verbunden und angemeldet");
                 log.push("ok   STARTTLS: verschlüsselt verbunden und angemeldet".into());
             }
             Err(e) => check(
@@ -1227,6 +1229,11 @@ pub fn selftest_imap(spec: &str) -> Result<String, String> {
         }
     }
     // --- Umlaut-Passwort (AUTHENTICATE PLAIN)
+    if let Ok(mut c) = open_client(&acc) {
+        if let Ok(caps) = c.capabilities() {
+            println!("info Server bietet AUTH=PLAIN: {}", caps.has_str("AUTH=PLAIN"));
+        }
+    }
     if let Ok(u) = std::env::var("MAIL1_SELFTEST_UMLAUT") {
         if let Some((user, upw)) = u.split_once(':') {
             let ua = Account {

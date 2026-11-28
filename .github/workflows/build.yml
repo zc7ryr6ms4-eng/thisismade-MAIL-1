@@ -38,6 +38,9 @@ jobs:
       greenmail:
         image: greenmail/standalone:latest
         env:
+          LANG: C.UTF-8
+          LC_ALL: C.UTF-8
+          JAVA_TOOL_OPTIONS: "-Dfile.encoding=UTF-8 -Dsun.jnu.encoding=UTF-8"
           # echte Anmeldung mit Passwort (kein auth.disabled); zweites Konto mit Umlaut-Passwort
           GREENMAIL_OPTS: "-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=mail1test:geheim@localhost,umlaut:Grüße-ß1@localhost -Dgreenmail.verbose"
     steps:
