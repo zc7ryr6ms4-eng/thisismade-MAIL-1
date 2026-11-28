@@ -1,0 +1,19 @@
+## thisismade MAIL-1
+
+E-Mail-Programm in Rust (GTK4) im thisismade-Design: Aufbau wie Apple Mail, Gerätefront wie der thisismade CDP-2.
+
+### Downloads
+| System | Datei |
+|---|---|
+| **Ubuntu 26.04 LTS** (GNOME 50) | `thisismade-mail-1_*_ubuntu26.04_amd64.deb` – doppelt anklicken oder `sudo apt install ./datei.deb` |
+| **Debian 13** (Trixie) | `thisismade-mail-1_*_debian13_amd64.deb` |
+| **macOS 14+** (Apple Silicon) | `.dmg` (App auf „Programme“ ziehen) oder `.pkg` (Installer) |
+
+**Ubuntu/Debian im Terminal** (privates Repository, einmal `gh auth login`):
+```bash
+gh release download --repo zc7ryr6ms4-eng/thisismade-MAIL-1 --pattern install.sh && bash install.sh
+```
+
+**macOS, erster Start:** Die App ist nicht von Apple notarisiert → im Finder Rechtsklick auf die App → „Öffnen“.
+
+Ohne Konto ausprobieren: `thisismade-mail-1 --demo`

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Bauen, testen, Screenshot unter Wayland, .deb bauen und Installation prüfen.
+# Läuft in GitHub Actions im Container (Ubuntu 26.04 bzw. Debian 13).
+set -euxo pipefail
+. /etc/os-release
+echo "== $PRETTY_NAME · GTK $(pkg-config --modversion gtk4)"
+export GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1
+
+cargo build --release
+cargo test --release
+
+desktop-file-validate data/io.github.thisismade.mail1.desktop
+appstreamcli validate --no-net data/io.github.thisismade.mail1.metainfo.xml || true
+
+# IMAP-Selbsttest gegen echten Server (GreenMail-Dienst des Workflows)
+if [[ -n "${IMAP_TEST:-}" ]]; then
+  MAIL1_SELFTEST_IMAP="$IMAP_TEST" ./target/release/thisismade-mail-1
+fi
+
+# Wayland (wie GNOME 50): Weston headless
+export XDG_RUNTIME_DIR="$(mktemp -d)"
+chmod 700 "$XDG_RUNTIME_DIR"
+weston --backend=headless --socket=wayland-mail1 --width=1700 --height=1100 &
+WPID=$!
+for i in $(seq 1 50); do [[ -S "$XDG_RUNTIME_DIR/wayland-mail1" ]] && break; sleep 0.2; done
+SHOT="screenshot-${ID}${VERSION_ID}.png"
+WAYLAND_DISPLAY=wayland-mail1 GDK_BACKEND=wayland MAIL1_SCREENSHOT="$PWD/$SHOT" \
+  timeout 90 dbus-run-session -- ./target/release/thisismade-mail-1 --demo
+kill $WPID || true
+
+# Paket bauen und installieren
+REBUILD=0 bash build-deb.sh
+apt-get install -y ./dist/*.deb
+thisismade-mail-1 --version
+test -f /usr/share/applications/io.github.thisismade.mail1.desktop
+test -f /usr/share/icons/hicolor/scalable/apps/io.github.thisismade.mail1.svg
+# installiertes Programm unter X11/XWayland-Ersatz starten
+MAIL1_SCREENSHOT="$PWD/installed-${ID}.png" timeout 90 \
+  dbus-run-session -- xvfb-run -a -s "-screen 0 1700x1100x24" thisismade-mail-1 --demo
+ls -la dist *.png

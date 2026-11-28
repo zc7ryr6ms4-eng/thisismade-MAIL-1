@@ -1,0 +1,32 @@
+[package]
+name = "thisismade-mail-1"
+version = "1.0.0"
+edition = "2021"
+license = "BSD-3-Clause"
+description = "thisismade MAIL-1 – E-Mail-Programm für GNOME und macOS (Rust, GTK4)"
+repository = "https://github.com/zc7ryr6ms4-eng/thisismade-MAIL-1"
+publish = false
+
+[[bin]]
+name = "thisismade-mail-1"
+path = "src/main.rs"
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.9", features = ["v4_12"] }
+imap = "=3.0.0-alpha.15"
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "native-tls", "hostname"] }
+mail-parser = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+async-channel = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

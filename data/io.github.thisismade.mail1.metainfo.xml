@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.thisismade.mail1</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>BSD-3-Clause</project_license>
+  <name>thisismade MAIL-1</name>
+  <summary>E-Mail-Programm im thisismade-Design</summary>
+  <description>
+    <p>
+      thisismade MAIL-1 ist ein E-Mail-Programm für GNOME. Der Aufbau folgt Apple Mail:
+      Postfächer, Nachrichtenliste und Leseansicht nebeneinander. Gestaltet ist es wie die
+      Gerätefront des thisismade CDP-2: hellgraue Fläche mit Punktraster, Orange als
+      Akzentfarbe und ein rotes LED-Display für ungelesene Nachrichten.
+    </p>
+    <ul>
+      <li>Mehrere IMAP-Konten, Ordner mit Zählern</li>
+      <li>Lesen, Antworten, Allen antworten, Weiterleiten, Schnellantwort</li>
+      <li>Anhänge senden und speichern</li>
+      <li>Archivieren, Löschen, Werbung, Markieren</li>
+      <li>Passwörter im GNOME-Schlüsselbund</li>
+      <li>Benachrichtigung bei neuen E-Mails</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.thisismade.mail1.desktop</launchable>
+  <url type="homepage">https://github.com/zc7ryr6ms4-eng/thisismade-MAIL-1</url>
+  <developer id="io.github.thisismade">
+    <name>thisismade</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/zc7ryr6ms4-eng/thisismade-MAIL-1/main/docs/vorschau.jpg</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="1.0.0" date="2026-11-28"/>
+  </releases>
+</component>

@@ -1,0 +1,9 @@
+thisismade MAIL-1 für macOS (Apple Silicon, macOS 14 oder neuer)
+
+Installation: „thisismade MAIL-1“ auf „Programme“ ziehen.
+
+Erster Start: Die App ist nicht von Apple notarisiert. Beim ersten Öffnen
+deshalb im Finder Rechtsklick auf die App → „Öffnen“ → „Öffnen“.
+Alternativ: Systemeinstellungen → Datenschutz & Sicherheit → „Dennoch öffnen“.
+
+Passwörter werden im macOS-Schlüsselbund gespeichert.

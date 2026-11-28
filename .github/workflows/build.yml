@@ -1,0 +1,135 @@
+name: Bauen & Veröffentlichen
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release mit diesem Tag veröffentlichen, z. B. v1.0.0 (leer = nur bauen)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu 26.04 LTS (GNOME 50)
+            image: ubuntu:26.04
+            artifact: deb-ubuntu
+          - name: Debian 13 (Trixie)
+            image: debian:trixie
+            artifact: deb-debian
+    container:
+      image: ${{ matrix.image }}
+    services:
+      greenmail:
+        image: greenmail/standalone:latest
+        env:
+          GREENMAIL_OPTS: "-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.auth.disabled -Dgreenmail.verbose"
+    steps:
+      - name: Abhängigkeiten
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v4
+      - name: Build-Abhängigkeiten (GTK4, OpenSSL, D-Bus, Weston)
+        run: bash ci/linux-deps.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.image }}
+      - name: Bauen, testen, Wayland-Screenshot, .deb, Installation
+        env:
+          IMAP_TEST: "greenmail:3993:mail1test:geheim"
+        run: bash ci/linux-build.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.artifact }}
+          path: "*.png"
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/*.deb
+
+  macos:
+    name: macOS (Apple Silicon) – .dmg + .pkg
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: GTK4 über Homebrew
+        run: brew install gtk4 pkg-config dylibbundler librsvg
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Kompilieren + Tests
+        run: |
+          cargo build --release
+          cargo test --release
+      - name: App-Bundle, DMG und PKG
+        run: bash packaging/macos/build-macos.sh
+      - name: Start-Test aus dem Bundle (ohne Homebrew-Pfade)
+        continue-on-error: true
+        run: |
+          APP="dist/macos/thisismade MAIL-1.app"
+          otool -L "$APP/Contents/MacOS/thisismade-mail-1" | head -20
+          if otool -L "$APP/Contents/MacOS/thisismade-mail-1" | grep -q "$(brew --prefix)"; then
+            echo "Bundle verweist noch auf Homebrew!"; exit 1
+          fi
+          "$APP/Contents/MacOS/thisismade-mail-1" --version
+          MAIL1_SCREENSHOT="$PWD/screenshot-macos.png" "$APP/Contents/MacOS/thisismade-mail-1" --demo &
+          PID=$!
+          for i in $(seq 1 60); do kill -0 $PID 2>/dev/null || break; sleep 1; done
+          kill $PID 2>/dev/null || true
+          ls -la screenshot-macos.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-macos
+          path: "*.png"
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            dist/*.dmg
+            dist/*.pkg
+
+  release:
+    name: GitHub-Release
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+    needs: [linux, macos]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Release veröffentlichen
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          name: thisismade MAIL-1 ${{ inputs.release_tag || github.ref_name }}
+          make_latest: true
+          body_path: RELEASE_NOTES.md
+          fail_on_unmatched_files: false
+          files: |
+            artifacts/deb-ubuntu/*.deb
+            artifacts/deb-debian/*.deb
+            artifacts/macos/*.dmg
+            artifacts/macos/*.pkg
+            artifacts/screenshots-deb-ubuntu/*.png
+            install.sh

@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=thisismade MAIL-1
+GenericName=E-Mail-Programm
+GenericName[de]=E-Mail-Programm
+Comment=E-Mails lesen und schreiben im thisismade-Design
+Comment[de]=E-Mails lesen und schreiben im thisismade-Design
+Exec=thisismade-mail-1
+Icon=io.github.thisismade.mail1
+Terminal=false
+Categories=Network;Email;GTK;
+Keywords=Mail;E-Mail;Email;IMAP;SMTP;Post;
+StartupNotify=true
+StartupWMClass=thisismade-mail-1
+Actions=demo;
+
+[Desktop Action demo]
+Name=Demo mit Beispieldaten
+Exec=thisismade-mail-1 --demo
