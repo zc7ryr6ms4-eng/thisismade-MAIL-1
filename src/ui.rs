@@ -516,6 +516,8 @@ impl App {
         // 04 / 05 Tasten + Schnellantwort
         let keys = gtk::Box::new(gtk::Orientation::Horizontal, 24);
         keys.add_css_class("keys");
+        keys.set_valign(gtk::Align::End);
+        keys.set_vexpand(false);
         let k4 = gtk::Box::new(gtk::Orientation::Vertical, 8);
         k4.append(&section("04", "aktion"));
         let krow = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -533,7 +535,6 @@ impl App {
         k5.append(&section("05", "schnellantwort"));
         let qbox = gtk::Box::new(gtk::Orientation::Vertical, 4);
         qbox.add_css_class("quick");
-        qbox.set_vexpand(true);
         let quick = gtk::Entry::new();
         quick.add_css_class("plain");
         quick.set_placeholder_text(Some("Antwort schreiben …"));

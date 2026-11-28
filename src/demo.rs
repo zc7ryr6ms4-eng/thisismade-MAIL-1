@@ -45,7 +45,7 @@ pub fn load(app: &Rc<App>) {
     };
     let folders = vec![
         vec![
-            folder("INBOX", "Eingang", Role::Inbox, 9, 248),
+            folder("INBOX", "Eingang", Role::Inbox, 3, 8),
             folder("Drafts", "Entwürfe", Role::Drafts, 0, 2),
             folder("Sent", "Gesendet", Role::Sent, 0, 512),
             folder("Archive", "Archiv", Role::Archive, 0, 1830),
@@ -54,7 +54,7 @@ pub fn load(app: &Rc<App>) {
             folder("Reisen", "Reisen", Role::Other, 0, 12),
         ],
         vec![
-            folder("INBOX", "Eingang", Role::Inbox, 3, 64),
+            folder("INBOX", "Eingang", Role::Inbox, 0, 0),
             folder("Sent", "Gesendet", Role::Sent, 0, 120),
             folder("Projekte", "Projekte", Role::Other, 0, 40),
         ],

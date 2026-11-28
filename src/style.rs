@@ -163,7 +163,7 @@ entry.plain, textview.plain, textview.plain text {
   min-height: 26px; min-width: 250px; padding: 0 4px 0 10px; font-size: 12.5px;
 }
 .searchbox:focus-within { border-color: #ff6600; }
-.searchbox entry { min-height: 24px; font-size: 12.5px; }
+.searchbox entry { min-height: 22px; padding-top: 0; padding-bottom: 0; margin: 0; font-size: 12.5px; }
 entry.field {
   border-radius: 8px; border: 1px solid #bdbdbf; background-color: #fbfbfa;
   background-image: none; box-shadow: none; min-height: 30px; padding: 0 10px; color: #1f1f21;
@@ -180,6 +180,8 @@ windowcontrols > button {
   box-shadow: none; color: #333333; border: none;
 }
 windowcontrols > button:hover { background-color: #d4d4d2; }
+headerbar.mail1-hb windowcontrols > button { margin-top: 15px; margin-bottom: 15px; }
+.macos headerbar.mail1-hb windowcontrols > button { margin-top: 21px; margin-bottom: 21px; }
 .macos windowcontrols > button { min-width: 13px; min-height: 13px; border-radius: 7px; margin: 0 4px 0 0; }
 .macos windowcontrols > button image { opacity: 0; }
 .macos windowcontrols > button.close { background-color: #ff5f57; }

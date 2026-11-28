@@ -74,7 +74,8 @@ fn number(cr: &Context, x: f64, y: f64, n: u32) {
 }
 
 fn text(cr: &Context, s: &str, x: f64, y: f64, size: f64, c: (f64, f64, f64)) {
-    cr.select_font_face("monospace", gtk::cairo::FontSlant::Normal, gtk::cairo::FontWeight::Normal);
+    let face = if cfg!(target_os = "macos") { "Menlo" } else { "DejaVu Sans Mono" };
+    cr.select_font_face(face, gtk::cairo::FontSlant::Normal, gtk::cairo::FontWeight::Normal);
     cr.set_font_size(size);
     rgb(cr, c);
     cr.move_to(x, y);
