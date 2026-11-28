@@ -404,6 +404,10 @@ impl App {
         foot.append(&foot_info);
         let foot_btns = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let b_add = pill("+ konto", None, &["small"]);
+        let b_folder = pill("+ ordner", None, &["small"]);
+        b_folder.set_tooltip_text(Some(
+            "Neuen Ordner im aktuellen Konto anlegen (Rechtsklick auf einen Ordner: Unterordner, umbenennen, löschen)",
+        ));
         let b_edit = pill("konto", Some("gear"), &["small"]);
         let b_online = pill("", None, &["small"]);
         let online_led = led(false);
@@ -413,6 +417,7 @@ impl App {
         b_online.set_child(Some(&ob));
         b_online.remove_css_class("icon-only");
         foot_btns.append(&b_add);
+        foot_btns.append(&b_folder);
         foot_btns.append(&b_edit);
         foot_btns.append(&b_online);
         foot.append(&foot_btns);
@@ -714,6 +719,15 @@ impl App {
         b_next.connect_clicked(move |_| a.step(1));
         let a = app.clone();
         b_add.connect_clicked(move |_| crate::account::open(&a, None));
+        let a = app.clone();
+        b_folder.connect_clicked(move |_| {
+            let acc = a.st.borrow().cur.as_ref().map(|c| c.0).unwrap_or(0);
+            if a.st.borrow().cfg.accounts.is_empty() {
+                a.flash("Bitte zuerst ein Konto anlegen");
+                return;
+            }
+            a.new_folder_dialog(acc, None);
+        });
         let a = app.clone();
         b_edit.connect_clicked(move |_| {
             let idx = a.st.borrow().cur.as_ref().map(|c| c.0).unwrap_or(0);
@@ -1039,6 +1053,28 @@ impl App {
                     self.render_reader(uid);
                 }
             }
+            Ev::FolderCreated(_, name) => {
+                self.flash(&format!(
+                    "Ordner „{}“ angelegt",
+                    mail::decode_utf7(name.rsplit(['/', '.']).next().unwrap_or(&name))
+                ));
+            }
+            Ev::FolderRenamed(i, from, to) => {
+                let is_cur = self.st.borrow().cur.as_ref() == Some(&(i, from.clone()));
+                if is_cur {
+                    self.st.borrow_mut().cur = None;
+                    self.open_folder(i, &to);
+                }
+                self.flash("Ordner umbenannt");
+            }
+            Ev::FolderDeleted(i, name) => {
+                let is_cur = self.st.borrow().cur.as_ref() == Some(&(i, name.clone()));
+                if is_cur {
+                    self.st.borrow_mut().cur = None;
+                    self.open_folder(i, "INBOX");
+                }
+                self.flash("Ordner gelöscht");
+            }
             Ev::NewMail(i, n, from, subject) => {
                 let acc = self.st.borrow().cfg.accounts.get(i).map(|a| a.label()).unwrap_or_default();
                 let title = if n == 1 {
@@ -1146,8 +1182,10 @@ impl App {
         rows.push(None);
         for (i, acc) in st.cfg.accounts.iter().enumerate() {
             let online = st.online.get(i).copied().unwrap_or(false);
-            self.mb_list
-                .append(&header(&format!("{} · {}", acc.label(), acc.email), Some(online)));
+            let hrow = header(&format!("{} · {}", acc.label(), acc.email), Some(online));
+            hrow.set_tooltip_text(Some("Rechtsklick: neuer Ordner"));
+            self.add_folder_menu(&hrow, i, None);
+            self.mb_list.append(&hrow);
             rows.push(None);
             let folders = st.folders.get(i).cloned().unwrap_or_default();
             if folders.is_empty() {
@@ -1175,6 +1213,7 @@ impl App {
                 };
                 let row = item(folder_icon(f.role), &f.label, count, true);
                 self.add_folder_drop(&row, i, &f.name);
+                self.add_folder_menu(&row, i, Some(f.clone()));
                 if f.depth > 0 {
                     if let Some(bx) = row.child() {
                         bx.set_margin_start(18 + 14 * f.depth as i32);
@@ -1814,6 +1853,213 @@ impl App {
         }
         self.update_flag_button(on);
         self.rebuild_list();
+    }
+
+    /// Rechtsklick-Menü für einen Ordner (bzw. die Kontozeile bei `folder == None`).
+    fn add_folder_menu(self: &Rc<Self>, row: &gtk::ListBoxRow, acc: usize, folder: Option<Folder>) {
+        let click = gtk::GestureClick::new();
+        click.set_button(3);
+        let (a, r) = (self.clone(), row.clone());
+        click.connect_pressed(move |g, _, x, y| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            a.show_folder_menu(&r, acc, folder.clone(), x, y);
+        });
+        row.add_controller(click);
+    }
+
+    fn show_folder_menu(self: &Rc<Self>, row: &gtk::ListBoxRow, acc: usize, folder: Option<Folder>, x: f64, y: f64) {
+        if self.demo {
+            self.flash("Demo-Modus: Ordner lassen sich hier nicht ändern");
+            return;
+        }
+        let pop = gtk::Popover::new();
+        pop.set_parent(row);
+        pop.set_has_arrow(false);
+        pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        let bx = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        for m in [6] {
+            bx.set_margin_top(m);
+            bx.set_margin_bottom(m);
+            bx.set_margin_start(m);
+            bx.set_margin_end(m);
+        }
+        let protected = folder.as_ref().map(|f| f.role != Role::Other).unwrap_or(true);
+        let mut entries: Vec<(&str, &str, &str)> = vec![];
+        match &folder {
+            None => entries.push(("Neuer Ordner", "plus", "new")),
+            Some(_) => {
+                entries.push(("Neuer Unterordner", "plus", "sub"));
+                if !protected {
+                    entries.push(("Umbenennen …", "compose", "rename"));
+                    entries.push(("Löschen …", "trash", "delete"));
+                }
+            }
+        }
+        if let Some(f) = &folder {
+            bx.append(&label(&f.label.to_uppercase(), "sec-label"));
+        }
+        for (text, ic, id) in entries {
+            let b = pill(text, Some(ic), &[]);
+            b.set_halign(gtk::Align::Fill);
+            if let Some(l) = b.child().and_then(|c| c.last_child()).and_downcast::<gtk::Label>() {
+                l.set_xalign(0.0);
+            }
+            let (a, p, f, id) = (self.clone(), pop.clone(), folder.clone(), id.to_string());
+            b.connect_clicked(move |_| {
+                p.popdown();
+                match (id.as_str(), &f) {
+                    ("new", _) => a.new_folder_dialog(acc, None),
+                    ("sub", Some(f)) => a.new_folder_dialog(acc, Some(f.clone())),
+                    ("rename", Some(f)) => a.rename_folder_dialog(acc, f.clone()),
+                    ("delete", Some(f)) => a.delete_folder_dialog(acc, f.clone()),
+                    _ => {}
+                }
+            });
+            bx.append(&b);
+        }
+        if protected && folder.is_some() {
+            bx.append(&label("Standardordner können nicht umbenannt oder gelöscht werden.", "hint"));
+        }
+        pop.set_child(Some(&bx));
+        pop.connect_closed(|p| p.unparent());
+        pop.popup();
+    }
+
+    /// Kleines Fenster mit Eingabefeld für einen Ordnernamen.
+    fn ask_name(self: &Rc<Self>, title: &str, hint: &str, initial: &str, ok_label: &str, on_ok: Box<dyn Fn(String)>) {
+        let win = gtk::Window::builder()
+            .title(title)
+            .modal(true)
+            .transient_for(&self.win)
+            .default_width(440)
+            .resizable(false)
+            .build();
+        win.add_css_class("mail1");
+        win.add_css_class("mail1-dialog");
+        if cfg!(target_os = "macos") {
+            win.add_css_class("macos");
+        }
+        let hb = gtk::HeaderBar::new();
+        hb.add_css_class("mail1-hb");
+        hb.set_title_widget(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
+        let brand = gtk::Box::new(gtk::Orientation::Vertical, 1);
+        brand.set_valign(gtk::Align::Center);
+        brand.append(&label(title, "brand-title"));
+        brand.append(&label("MAIL-1 / ORDNER", "brand-sub"));
+        hb.pack_start(&brand);
+        win.set_titlebar(Some(&hb));
+        let bx = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        bx.add_css_class("dots");
+        let inner = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        inner.set_margin_top(20);
+        inner.set_margin_bottom(20);
+        inner.set_margin_start(24);
+        inner.set_margin_end(24);
+        inner.append(&label("NAME", "field-label"));
+        let entry = gtk::Entry::new();
+        entry.add_css_class("field");
+        entry.set_text(initial);
+        inner.append(&entry);
+        if !hint.is_empty() {
+            let h = label(hint, "hint");
+            h.set_wrap(true);
+            inner.append(&h);
+        }
+        let err = label("", "error");
+        inner.append(&err);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.set_halign(gtk::Align::End);
+        let cancel = pill("abbrechen", None, &[]);
+        let ok = pill(ok_label, None, &["primary"]);
+        row.append(&cancel);
+        row.append(&ok);
+        inner.append(&row);
+        bx.append(&inner);
+        win.set_child(Some(&bx));
+        let on_ok = Rc::new(on_ok);
+        let submit = {
+            let (win, entry, err, on_ok) = (win.clone(), entry.clone(), err.clone(), on_ok.clone());
+            Rc::new(move || match mail::check_folder_name(&entry.text(), "") {
+                Ok(n) => {
+                    on_ok(n);
+                    win.close();
+                }
+                Err(e) => err.set_text(&e),
+            })
+        };
+        {
+            let s = submit.clone();
+            ok.connect_clicked(move |_| s());
+        }
+        {
+            let s = submit.clone();
+            entry.connect_activate(move |_| s());
+        }
+        {
+            let w = win.clone();
+            cancel.connect_clicked(move |_| w.close());
+        }
+        win.present();
+        entry.grab_focus();
+    }
+
+    pub fn new_folder_dialog(self: &Rc<Self>, acc: usize, parent: Option<Folder>) {
+        let (title, hint) = match &parent {
+            Some(p) => ("Neuer Unterordner".to_string(), format!("Wird angelegt in „{}“.", p.label)),
+            None => (
+                "Neuer Ordner".to_string(),
+                "Wird auf oberster Ebene des Kontos angelegt.".to_string(),
+            ),
+        };
+        let a = self.clone();
+        let parent_name = parent.map(|p| p.name);
+        self.ask_name(
+            &title,
+            &hint,
+            "",
+            "anlegen",
+            Box::new(move |name| {
+                a.send_cmd(acc, Cmd::CreateFolder(parent_name.clone(), name));
+            }),
+        );
+    }
+
+    fn rename_folder_dialog(self: &Rc<Self>, acc: usize, f: Folder) {
+        let a = self.clone();
+        let from = f.name.clone();
+        self.ask_name(
+            "Ordner umbenennen",
+            "",
+            &f.label,
+            "umbenennen",
+            Box::new(move |name| {
+                a.send_cmd(acc, Cmd::RenameFolder(from.clone(), name));
+            }),
+        );
+    }
+
+    fn delete_folder_dialog(self: &Rc<Self>, acc: usize, f: Folder) {
+        let msgs = if f.total == 1 {
+            "1 Nachricht".to_string()
+        } else {
+            format!("{} Nachrichten", f.total)
+        };
+        let dlg = gtk::AlertDialog::builder()
+            .modal(true)
+            .message(format!("Ordner „{}“ löschen?", f.label))
+            .detail(format!(
+                "Der Ordner und alle darin enthaltenen E-Mails ({msgs}) werden auf dem Server endgültig gelöscht. Das lässt sich nicht rückgängig machen."
+            ))
+            .buttons(["Abbrechen", "Ordner löschen"])
+            .cancel_button(0)
+            .default_button(0)
+            .build();
+        let a = self.clone();
+        dlg.choose(Some(&self.win), None::<&gio::Cancellable>, move |res| {
+            if matches!(res, Ok(1)) {
+                a.send_cmd(acc, Cmd::DeleteFolder(f.name.clone()));
+            }
+        });
     }
 
     /// Zielordner für das Ablegen gezogener Nachrichten.

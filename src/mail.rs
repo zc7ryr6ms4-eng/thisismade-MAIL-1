@@ -204,6 +204,12 @@ pub enum Cmd {
     Flag(String, u32, &'static str, bool),
     /// In ein Postfach mit dieser Rolle verschieben (Archiv, Werbung, Papierkorb).
     MoveRole(String, u32, Role),
+    /// Ordner anlegen (übergeordneter Ordner oder oberste Ebene, Anzeigename)
+    CreateFolder(Option<String>, String),
+    /// Ordner umbenennen (Servername, neuer Anzeigename)
+    RenameFolder(String, String),
+    /// Ordner löschen (Servername)
+    DeleteFolder(String),
     /// In einen bestimmten Ordner verschieben (von, UID, nach)
     Move(String, u32, String),
     /// Löschen: in den Papierkorb bzw. im Papierkorb endgültig.
@@ -227,6 +233,10 @@ pub enum Ev {
     Bodies(usize, String, Vec<Full>),
     Body(usize, String, Full),
     NewMail(usize, u32, String, String),
+    /// Ordner umbenannt (alt, neu), gelöscht, angelegt – die Oberfläche passt sich an
+    FolderRenamed(usize, String, String),
+    FolderDeleted(usize, String),
+    FolderCreated(usize, String),
     Error(usize, String),
 }
 
@@ -349,6 +359,64 @@ pub fn preview_of(text: &str) -> String {
 }
 
 /// IMAP-Ordnernamen sind „modified UTF-7“ kodiert (RFC 3501), z. B. „Entw&APw-rfe“.
+/// Gegenstück zu `decode_utf7`: Ordnernamen mit Umlauten für den Server kodieren.
+pub fn encode_utf7(s: &str) -> String {
+    const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,";
+    let mut out = String::new();
+    let mut pending: Vec<u16> = vec![];
+    let flush = |pending: &mut Vec<u16>, out: &mut String| {
+        if pending.is_empty() {
+            return;
+        }
+        let bytes: Vec<u8> = pending.iter().flat_map(|u| u.to_be_bytes()).collect();
+        out.push('&');
+        let (mut bits, mut n) = (0u32, 0);
+        for b in bytes {
+            bits = (bits << 8) | b as u32;
+            n += 8;
+            while n >= 6 {
+                n -= 6;
+                out.push(B64[((bits >> n) & 63) as usize] as char);
+            }
+        }
+        if n > 0 {
+            out.push(B64[((bits << (6 - n)) & 63) as usize] as char);
+        }
+        out.push('-');
+        pending.clear();
+    };
+    for c in s.chars() {
+        if (' '..='~').contains(&c) {
+            flush(&mut pending, &mut out);
+            if c == '&' {
+                out.push_str("&-");
+            } else {
+                out.push(c);
+            }
+        } else {
+            let mut buf = [0u16; 2];
+            pending.extend_from_slice(c.encode_utf16(&mut buf));
+        }
+    }
+    flush(&mut pending, &mut out);
+    out
+}
+
+/// Prüft einen neuen Ordnernamen (ein einzelner Name, keine Pfadangabe).
+pub fn check_folder_name(name: &str, delim: &str) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err("Bitte einen Namen eingeben.".into());
+    }
+    if n.contains(['*', '%', '"', '\\']) || (!delim.is_empty() && n.contains(delim)) || n.chars().any(|c| c.is_control()) {
+        return Err(format!("Der Name darf keine der Zeichen * % \" \\ {delim} enthalten."));
+    }
+    if n.eq_ignore_ascii_case("INBOX") {
+        return Err("„INBOX“ ist reserviert.".into());
+    }
+    Ok(n.to_string())
+}
+
 pub fn decode_utf7(s: &str) -> String {
     const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,";
     let mut out = String::new();
@@ -805,6 +873,68 @@ impl Worker {
                 }
                 let dest = self.folder_for(Role::Sent)?;
                 self.sess()?.append(&dest, raw).flag(imap::types::Flag::Seen).finish()?;
+                Ok(())
+            }
+            Cmd::CreateFolder(parent, label) => {
+                if self.folders.is_empty() {
+                    self.sync()?;
+                }
+                let delim = self.delimiter.clone().unwrap_or_else(|| ".".into());
+                let label = check_folder_name(label, &delim).map_err(E::from)?;
+                let enc = encode_utf7(&label);
+                let full = match parent {
+                    Some(p) => format!("{p}{delim}{enc}"),
+                    None => enc.clone(),
+                };
+                if self.folders.iter().any(|f| f.name == full) {
+                    return Err(E::from(format!("Ordner „{label}“ gibt es schon.")));
+                }
+                let created = match self.sess()?.create(&full) {
+                    Ok(()) => full,
+                    // manche Server erlauben oben nur Ordner unter „INBOX.“
+                    Err(imap::Error::No(_)) | Err(imap::Error::Bad(_)) if parent.is_none() => {
+                        let alt = format!("INBOX{delim}{enc}");
+                        self.sess()?.create(&alt)?;
+                        alt
+                    }
+                    Err(e) => return Err(e.into()),
+                };
+                let _ = self.sess()?.subscribe(&created);
+                self.sync()?;
+                self.send(Ev::FolderCreated(self.idx, created));
+                Ok(())
+            }
+            Cmd::RenameFolder(from, label) => {
+                let delim = self.delimiter.clone().unwrap_or_else(|| ".".into());
+                let label = check_folder_name(label, &delim).map_err(E::from)?;
+                let prefix = from
+                    .rsplit_once(delim.as_str())
+                    .map(|(p, _)| format!("{p}{delim}"))
+                    .unwrap_or_default();
+                let to = format!("{prefix}{}", encode_utf7(&label));
+                if &to == from {
+                    return Ok(());
+                }
+                if self.selected.as_deref() == Some(from.as_str()) {
+                    self.select("INBOX")?;
+                }
+                self.sess()?.rename(from, &to)?;
+                let _ = self.sess()?.subscribe(&to);
+                self.sync()?;
+                self.send(Ev::FolderRenamed(self.idx, from.clone(), to));
+                Ok(())
+            }
+            Cmd::DeleteFolder(name) => {
+                if name.eq_ignore_ascii_case("INBOX") {
+                    return Err(E::from("Der Eingang kann nicht gelöscht werden.".to_string()));
+                }
+                if self.selected.as_deref() == Some(name.as_str()) {
+                    self.select("INBOX")?;
+                }
+                let _ = self.sess()?.unsubscribe(name);
+                self.sess()?.delete(name)?;
+                self.sync()?;
+                self.send(Ev::FolderDeleted(self.idx, name.clone()));
                 Ok(())
             }
             Cmd::Quit => Ok(()),
@@ -1690,6 +1820,61 @@ pub fn selftest_imap(spec: &str) -> Result<String, String> {
         "Verschieben in fehlenden Ordner wird abgelehnt",
         &mut log,
     )?;
+    // Ordnerverwaltung: anlegen, Unterordner mit Umlauten, umbenennen, löschen
+    w.exec(&Cmd::CreateFolder(None, "Kunden".into()))?;
+    let kunden = w
+        .folders
+        .iter()
+        .find(|f| f.label == "Kunden")
+        .map(|f| f.name.clone())
+        .ok_or("FEHLER: Ordner Kunden fehlt")?;
+    w.exec(&Cmd::CreateFolder(Some(kunden.clone()), "Müller GmbH".into()))?;
+    let sub = w
+        .folders
+        .iter()
+        .find(|f| f.label == "Müller GmbH")
+        .cloned()
+        .ok_or("FEHLER: Unterordner fehlt")?;
+    check(
+        sub.depth >= 1 && sub.name.starts_with(&kunden),
+        &format!("Unterordner mit Umlaut angelegt ({})", sub.name),
+        &mut log,
+    )?;
+    check(
+        w.exec(&Cmd::CreateFolder(Some(kunden.clone()), "Müller GmbH".into())).is_err(),
+        "doppelter Ordnername wird abgelehnt",
+        &mut log,
+    )?;
+    w.exec(&Cmd::Move("Projekte".into(), uid, sub.name.clone()))?;
+    w.exec(&Cmd::RenameFolder(sub.name.clone(), "Müller AG".into()))?;
+    let renamed = w
+        .folders
+        .iter()
+        .find(|f| f.label == "Müller AG")
+        .cloned()
+        .ok_or("FEHLER: Umbenennen")?;
+    check(
+        !w.folders.iter().any(|f| f.label == "Müller GmbH"),
+        "Unterordner umbenannt",
+        &mut log,
+    )?;
+    w.exec(&Cmd::Open(renamed.name.clone()))?;
+    let kept = drain(&rx)
+        .into_iter()
+        .any(|ev| matches!(ev, Ev::List(_, f, items, _) if f == renamed.name && items.iter().any(|s| s.subject == subject)));
+    check(kept, "Nachricht bleibt beim Umbenennen erhalten", &mut log)?;
+    w.exec(&Cmd::DeleteFolder(renamed.name.clone()))?;
+    w.exec(&Cmd::DeleteFolder(kunden.clone()))?;
+    check(
+        !w.folders.iter().any(|f| f.label == "Kunden" || f.label == "Müller AG"),
+        "Ordner gelöscht",
+        &mut log,
+    )?;
+    check(
+        w.exec(&Cmd::DeleteFolder("INBOX".into())).is_err(),
+        "Eingang ist vor dem Löschen geschützt",
+        &mut log,
+    )?;
 
     // Verbindungsabbruch simulieren: Sitzung wegwerfen, nächster Befehl muss neu verbinden
     w.session = None;
@@ -1922,6 +2107,15 @@ mod tests {
         assert_eq!(decode_utf7("Gel&APY-scht"), "Gelöscht");
         assert_eq!(decode_utf7("A&-B"), "A&B");
         assert_eq!(decode_utf7("INBOX"), "INBOX");
+        for s in ["Entwürfe", "Müller & Söhne", "Bestätigungen 2026", "日本語", "A&B", "Emoji 📬 Post"] {
+            assert_eq!(decode_utf7(&encode_utf7(s)), s, "{s}");
+        }
+        assert_eq!(encode_utf7("Entwürfe"), "Entw&APw-rfe");
+        assert_eq!(encode_utf7("A&B"), "A&-B");
+        assert!(check_folder_name("Kunden", ".").is_ok());
+        assert!(check_folder_name("a.b", ".").is_err());
+        assert!(check_folder_name("  ", "/").is_err());
+        assert!(check_folder_name("inbox", "/").is_err());
     }
 
     #[test]

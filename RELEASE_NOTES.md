@@ -1,4 +1,11 @@
-## thisismade MAIL-1 1.5.0
+## thisismade MAIL-1 1.6.0
+
+**Neu in 1.6.0**
+- Ordner verwalten: Rechtsklick auf einen Ordner → „Neuer Unterordner“, „Umbenennen …“, „Löschen …“; Rechtsklick auf die Kontozeile oder Knopf „+ ordner“ → neuer Ordner
+- Umlaute in Ordnernamen werden korrekt für den Server kodiert; Standardordner (Eingang, Gesendet, Papierkorb …) sind geschützt
+- Löschen eines Ordners nur nach Rückfrage
+
+## Version 1.5.0
 
 **Neu in 1.5.0**
 - E-Mails in jeden Ordner verschieben: Knopf „verschieben“ (Ordnerliste) oder Mail aus der Liste auf einen Ordner in der Seitenleiste ziehen
