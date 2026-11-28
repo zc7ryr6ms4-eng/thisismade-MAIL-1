@@ -1,4 +1,10 @@
-## thisismade MAIL-1 1.2.1
+## thisismade MAIL-1 1.3.0
+
+**Neu in 1.3.0**
+- Bilder direkt im Text versenden: Knopf „bild“ im Verfassen-Fenster oder Bild in den Text ziehen
+- Versand als HTML mit eingebetteten Bildern (wie Apple Mail) plus Textfassung; Dateien, die keine Bilder sind, werden beim Hineinziehen zu Anhängen
+
+## Version 1.2.1
 
 **Behoben in 1.2.1**
 - Antworten wurden nicht gesendet, wenn der Name des Absenders Sonderzeichen enthielt (z. B. „Müller, Jürgen“, „Dr. Max“, „(Firma)“) – Adressen werden jetzt robust verarbeitet

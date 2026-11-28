@@ -106,6 +106,10 @@ pub struct Draft {
     pub attachments: Vec<Attachment>,
     /// Nachricht, auf die geantwortet wird (Ordner, UID) – wird nach dem Senden als beantwortet markiert.
     pub answers: Option<(String, u32)>,
+    /// Gestaltete Fassung mit Bildern im Text (verweist per cid: auf `inline`)
+    pub html: Option<String>,
+    /// Bilder im Text
+    pub inline: Vec<crate::html::Inline>,
 }
 
 pub enum Cmd {
@@ -1096,15 +1100,30 @@ pub fn build_message(acc: &Account, d: &Draft) -> Result<lettre::Message, String
     if !d.references.trim().is_empty() {
         b = b.references(d.references.trim().to_string());
     }
-    let msg = if d.attachments.is_empty() {
-        b.header(ContentType::TEXT_PLAIN).body(d.body.clone())
-    } else {
-        let mut mp = MultiPart::mixed().singlepart(SinglePart::plain(d.body.clone()));
-        for a in &d.attachments {
-            let ct = ContentType::parse(&a.mime).unwrap_or(ContentType::parse("application/octet-stream").expect("mime"));
-            mp = mp.singlepart(LAtt::new(a.name.clone()).body(a.data.clone(), ct));
+    let ct_of = |mime: &str| ContentType::parse(mime).unwrap_or(ContentType::parse("application/octet-stream").expect("mime"));
+    // Bilder im Text: multipart/alternative( Text , multipart/related( HTML , Bilder ) )
+    let body_part: Option<MultiPart> = d.html.as_ref().map(|html| {
+        let mut related = MultiPart::related().singlepart(SinglePart::html(html.clone()));
+        for i in &d.inline {
+            related = related.singlepart(LAtt::new_inline(i.cid.clone()).body(i.data.clone(), ct_of(&i.mime)));
         }
-        b.multipart(mp)
+        MultiPart::alternative()
+            .singlepart(SinglePart::plain(d.body.clone()))
+            .multipart(related)
+    });
+    let msg = match (body_part, d.attachments.is_empty()) {
+        (None, true) => b.header(ContentType::TEXT_PLAIN).body(d.body.clone()),
+        (Some(alt), true) => b.multipart(alt),
+        (body, false) => {
+            let mut mp = match body {
+                Some(alt) => MultiPart::mixed().multipart(alt),
+                None => MultiPart::mixed().singlepart(SinglePart::plain(d.body.clone())),
+            };
+            for a in &d.attachments {
+                mp = mp.singlepart(LAtt::new(a.name.clone()).body(a.data.clone(), ct_of(&a.mime)));
+            }
+            b.multipart(mp)
+        }
     };
     msg.map_err(|e| e.to_string())
 }
@@ -1282,6 +1301,8 @@ pub fn reply_draft(m: &Full, own: &str, all: bool, when: &str) -> Draft {
         references: refs,
         attachments: vec![],
         answers: None,
+        html: None,
+        inline: vec![],
     }
 }
 
@@ -1625,6 +1646,33 @@ pub fn selftest_imap(spec: &str) -> Result<String, String> {
             &mut log,
         )?;
         check(f.from_name == "Selbst Test", "empfangene Mail: Absendername", &mut log)?;
+        // --- Bilder im Text senden und empfangen
+        let img = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 7, 7, 7];
+        let i_subject = "Bild im Text";
+        send(
+            &acc,
+            pw,
+            &Draft {
+                to: acc.email.clone(),
+                subject: i_subject.into(),
+                body: "Oben\n[Bild: foto.png]\nUnten".into(),
+                html: Some("<div>Oben</div><div><img src=\"cid:bild1@test\"></div><div>Unten</div>".into()),
+                inline: vec![crate::html::Inline {
+                    cid: "bild1@test".into(),
+                    mime: "image/png".into(),
+                    data: img.clone(),
+                }],
+                ..Default::default()
+            },
+        )?;
+        let got = wait_for(&mut w, &rx, i_subject)?;
+        let doc = crate::html::prepare(got.html.as_deref().unwrap_or(""), &got.inline, &got.image_attachments(), false);
+        check(
+            doc.contains(&crate::html::base64(&img)) && doc.find("Oben") < doc.find(&crate::html::base64(&img)),
+            "Mail mit Bild im Text gesendet und Bild an der richtigen Stelle empfangen",
+            &mut log,
+        )?;
+
         // --- Antworten: auf eine Mail eines Absenders mit Komma/Klammern im Namen
         let tricky = Account {
             name: "Müller, Jürgen (Studio) Dr.".into(),
@@ -1795,6 +1843,42 @@ mod tests {
         assert!(f.image_attachments().is_empty());
         // reine Textmail: kein HTML
         assert!(parse_full(2, RAW).html.is_none());
+    }
+
+    #[test]
+    fn send_inline_images() {
+        let png = vec![0x89, b'P', b'N', b'G', 9, 9, 9];
+        let d = Draft {
+            to: "a@example.org".into(),
+            subject: "Bilder".into(),
+            body: "Hallo\n[Bild: foto.png]\nTschüss".into(),
+            html: Some("<div>Hallo</div><img src=\"cid:img1@mail1\"><div>Tschüss</div>".into()),
+            inline: vec![crate::html::Inline {
+                cid: "img1@mail1".into(),
+                mime: "image/png".into(),
+                data: png.clone(),
+            }],
+            attachments: vec![Attachment {
+                name: "doc.txt".into(),
+                mime: "text/plain".into(),
+                data: b"x".to_vec(),
+            }],
+            ..Default::default()
+        };
+        let acc = Account {
+            email: "ich@example.org".into(),
+            ..Default::default()
+        };
+        let raw = build_message(&acc, &d).unwrap().formatted();
+        let f = parse_full(1, &raw);
+        assert!(f.text.contains("Hallo"));
+        let html = f.html.clone().expect("HTML-Teil");
+        assert!(html.contains("cid:img1@mail1"));
+        let doc = crate::html::prepare(&html, &f.inline, &f.image_attachments(), false);
+        assert!(doc.contains(&crate::html::base64(&png)), "Bild steht im Text");
+        // das Bild im Text erscheint nicht zusätzlich als Bild-Anhang, das echte Dokument bleibt Anhang
+        assert!(f.image_attachments().is_empty());
+        assert!(f.attachments.iter().any(|a| a.name == "doc.txt"));
     }
 
     #[test]

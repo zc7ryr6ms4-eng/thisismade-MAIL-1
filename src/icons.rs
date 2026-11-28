@@ -37,6 +37,7 @@ pub fn path(name: &str) -> &'static str {
         "send" => "M3 11 L21 3 L14 21 L11 14 Z M11 14 L21 3",
         "close" => "M6 6 L18 18 M18 6 L6 18",
         "mail" => "R3 5 18 14 M3.5 6 L12 13 L20.5 6",
+        "image" => "R3 5 18 14 O8.5 10 1.5 M21 16 L15 11 L5 19",
         "download" => "M12 4 L12 15 M7 10 L12 15 L17 10 M5 19 L19 19",
         _ => "O12 12 6",
     }

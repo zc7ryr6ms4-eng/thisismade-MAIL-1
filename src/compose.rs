@@ -36,6 +36,101 @@ pub fn mime_for(name: &str) -> String {
     .to_string()
 }
 
+/// Bild im Text: Vorschau im Editor + Originaldaten zum Versenden.
+struct EditorImage {
+    preview: gtk::gdk::Paintable,
+    inline: crate::html::Inline,
+    name: String,
+}
+
+/// Verkleinerte Vorschau für den Editor (das Original wird unverändert versendet).
+fn preview_of(widget: &impl IsA<gtk::Widget>, tex: &gtk::gdk::Texture, max_w: i32) -> gtk::gdk::Paintable {
+    let (w, h) = (tex.width(), tex.height());
+    if w <= max_w {
+        return tex.clone().upcast();
+    }
+    let nh = (h as f64 * max_w as f64 / w as f64).round() as f32;
+    let snap = gtk::Snapshot::new();
+    snap.append_texture(tex, &gtk::graphene::Rect::new(0.0, 0.0, max_w as f32, nh));
+    if let (Some(node), Some(r)) = (snap.to_node(), widget.native().and_then(|n| n.renderer())) {
+        return r.render_texture(node, None).upcast();
+    }
+    tex.clone().upcast()
+}
+
+/// Fügt ein Bild an der Schreibposition ein. Gibt false zurück, wenn die Datei kein
+/// anzeigbares Bild ist (dann wird sie als normaler Anhang behandelt).
+fn insert_image(tv: &gtk::TextView, images: &Rc<RefCell<Vec<EditorImage>>>, name: &str, data: Vec<u8>) -> bool {
+    let mime = mime_for(name);
+    if !crate::html::is_image(&mime) {
+        return false;
+    }
+    let Ok(tex) = gtk::gdk::Texture::from_bytes(&glib::Bytes::from(&data)) else {
+        return false;
+    };
+    let preview = preview_of(tv, &tex, 420);
+    let n = images.borrow().len() + 1;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_micros())
+        .unwrap_or(0);
+    let cid = format!("bild{n}.{nonce:x}@thisismade-mail-1");
+    let buf = tv.buffer();
+    let mut it = buf.iter_at_mark(&buf.get_insert());
+    if !it.starts_line() {
+        buf.insert(&mut it, "\n");
+    }
+    buf.insert_paintable(&mut it, &preview);
+    buf.insert(&mut it, "\n");
+    buf.place_cursor(&it);
+    images.borrow_mut().push(EditorImage {
+        preview,
+        inline: crate::html::Inline { cid, mime, data },
+        name: name.to_string(),
+    });
+    true
+}
+
+/// Liest den Editor aus: reiner Text (Bilder als „[Bild: name]“) und – falls Bilder
+/// im Text stehen – eine HTML-Fassung mit cid-Verweisen und die benutzten Bilder.
+fn collect_body(buf: &gtk::TextBuffer, images: &[EditorImage]) -> (String, Option<String>, Vec<crate::html::Inline>) {
+    let mut plain = String::new();
+    let mut html = String::new();
+    let mut chunk = String::new();
+    let mut used: Vec<crate::html::Inline> = vec![];
+    let mut it = buf.start_iter();
+    while !it.is_end() {
+        if let Some(p) = it.paintable() {
+            if let Some(img) = images.iter().find(|e| e.preview == p) {
+                plain.push_str(&format!("[Bild: {}]", img.name));
+                html.push_str(&crate::html::text_to_html(&chunk));
+                chunk.clear();
+                html.push_str(&format!(
+                    "<div><img src=\"cid:{}\" alt=\"{}\" style=\"max-width:100%;height:auto\"></div>",
+                    img.inline.cid,
+                    crate::html::escape(&img.name)
+                ));
+                if !used.iter().any(|u| u.cid == img.inline.cid) {
+                    used.push(img.inline.clone());
+                }
+            }
+        } else {
+            let c = it.char();
+            plain.push(c);
+            chunk.push(c);
+        }
+        it.forward_char();
+    }
+    if used.is_empty() {
+        return (plain, None, used);
+    }
+    html.push_str(&crate::html::text_to_html(&chunk));
+    let html = format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body style=\"font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;font-size:14px;line-height:1.5\">{html}</body></html>"
+    );
+    (plain, Some(html), used)
+}
+
 fn field(grid: &gtk::Grid, row: i32, text: &str, value: &str) -> gtk::Entry {
     let l = label(&text.to_uppercase(), "field-label");
     l.set_valign(gtk::Align::Center);
@@ -74,8 +169,11 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
     hb.pack_start(&brand);
     let send_btn = pill("senden", Some("send"), &["primary"]);
     let attach_btn = pill("anhang", Some("clip"), &[]);
+    let image_btn = pill("bild", Some("image"), &[]);
+    image_btn.set_tooltip_text(Some("Bild an der Schreibposition einfügen (oder Bild in den Text ziehen)"));
     hb.pack_end(&send_btn);
     hb.pack_end(&attach_btn);
+    hb.pack_end(&image_btn);
     win.set_titlebar(Some(&hb));
 
     let body = gtk::Box::new(gtk::Orientation::Vertical, 14);
@@ -179,6 +277,74 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
     tscroll.set_vexpand(true);
     tscroll.set_child(Some(&tv));
     tbox.append(&tscroll);
+    let images: Rc<RefCell<Vec<EditorImage>>> = Rc::new(RefCell::new(vec![]));
+    // wird unten gesetzt, sobald die Anhangsliste existiert (für gezogene Nicht-Bilder)
+    let atts_holder: Rc<RefCell<Option<Box<dyn Fn(Attachment)>>>> = Rc::new(RefCell::new(None));
+    {
+        let (tv2, images2) = (tv.clone(), images.clone());
+        image_btn.connect_clicked(move |_| {
+            let filter = gtk::FileFilter::new();
+            filter.set_name(Some("Bilder"));
+            for m in ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"] {
+                filter.add_mime_type(m);
+            }
+            let filters = gio::ListStore::new::<gtk::FileFilter>();
+            filters.append(&filter);
+            let dlg = gtk::FileDialog::builder()
+                .title("Bild einfügen")
+                .modal(true)
+                .filters(&filters)
+                .build();
+            let (tv3, images3) = (tv2.clone(), images2.clone());
+            let parent = tv2.root().and_downcast::<gtk::Window>();
+            dlg.open_multiple(parent.as_ref(), None::<&gio::Cancellable>, move |res| {
+                let Ok(model) = res else { return };
+                for i in 0..model.n_items() {
+                    let Some(path) = model.item(i).and_downcast::<gio::File>().and_then(|f| f.path()) else {
+                        continue;
+                    };
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "bild".into());
+                    if let Ok(data) = std::fs::read(&path) {
+                        insert_image(&tv3, &images3, &name, data);
+                    }
+                }
+                tv3.grab_focus();
+            });
+        });
+    }
+    {
+        // Bilder in den Text ziehen
+        let drop = gtk::DropTarget::new(gtk::gdk::FileList::static_type(), gtk::gdk::DragAction::COPY);
+        let (tv2, images2, atts2) = (tv.clone(), images.clone(), atts_holder.clone());
+        drop.connect_drop(move |_, value, _, _| {
+            let Ok(list) = value.get::<gtk::gdk::FileList>() else {
+                return false;
+            };
+            for f in list.files() {
+                let Some(path) = f.path() else { continue };
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "datei".into());
+                let Ok(data) = std::fs::read(&path) else { continue };
+                if !insert_image(&tv2, &images2, &name, data.clone()) {
+                    // kein Bild → als Anhang
+                    if let Some(add) = atts2.borrow().as_ref() {
+                        add(Attachment {
+                            mime: mime_for(&name),
+                            name,
+                            data,
+                        });
+                    }
+                }
+            }
+            true
+        });
+        tv.add_controller(drop);
+    }
     inner.append(&tbox);
 
     // 03 Anhänge
@@ -241,6 +407,15 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
     if let Some(f) = refresh_atts.borrow().as_ref() {
         f();
     }
+    {
+        let (atts2, refresh2) = (atts.clone(), refresh_atts.clone());
+        *atts_holder.borrow_mut() = Some(Box::new(move |a: Attachment| {
+            atts2.borrow_mut().push(a);
+            if let Some(f) = refresh2.borrow().as_ref() {
+                f();
+            }
+        }));
+    }
 
     {
         let win2 = win.clone();
@@ -287,11 +462,14 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
         let references = d.references.clone();
         send_btn.connect_clicked(move |btn| {
             let buf = tv.buffer();
+            let (plain, html, inline) = collect_body(&buf, &images.borrow());
             let draft = Draft {
                 to: to.text().to_string(),
                 cc: cc.text().to_string(),
                 subject: subject.text().to_string(),
-                body: buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string(),
+                body: plain,
+                html,
+                inline,
                 in_reply_to: in_reply_to.clone(),
                 references: references.clone(),
                 attachments: atts.borrow().clone(),
