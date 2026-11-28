@@ -245,6 +245,7 @@ mod tests {
     #[test]
     fn config_roundtrip() {
         let cfg = Config {
+            load_remote_images: false,
             accounts: vec![Account {
                 id: "x".into(),
                 email: "a@b.c".into(),
