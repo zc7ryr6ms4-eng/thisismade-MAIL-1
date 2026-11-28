@@ -1972,15 +1972,28 @@ impl App {
     pub fn screenshot(&self, path: &str) -> bool {
         let (w, h) = (self.win.width(), self.win.height());
         if w <= 0 || h <= 0 {
+            eprintln!("Screenshot: Fenstergröße {w}x{h}");
             return false;
         }
         let paintable = gtk::WidgetPaintable::new(Some(&self.win));
         let snap = gtk::Snapshot::new();
         paintable.snapshot(&snap, w as f64, h as f64);
-        let Some(node) = snap.to_node() else { return false };
-        let Some(renderer) = self.win.renderer() else { return false };
+        let Some(node) = snap.to_node() else {
+            eprintln!("Screenshot: kein Inhalt");
+            return false;
+        };
+        let Some(renderer) = self.win.renderer() else {
+            eprintln!("Screenshot: kein Renderer");
+            return false;
+        };
         let tex = renderer.render_texture(node, None);
-        tex.save_to_png(path).is_ok()
+        match tex.save_to_png(path) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("Screenshot: Speichern fehlgeschlagen – {e}");
+                false
+            }
+        }
     }
 
     // ------------------------------------------------------------------ für die Demo

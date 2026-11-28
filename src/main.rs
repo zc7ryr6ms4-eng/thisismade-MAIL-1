@@ -132,11 +132,18 @@ fn main() -> std::process::ExitCode {
                 let a = app.clone();
                 let exit_code = exit_code.clone();
                 let g = g.clone();
-                glib::timeout_add_local_once(std::time::Duration::from_millis(5000), move || {
+                // bis zu 6 Versuche (WebKit braucht beim ersten Start manchmal länger)
+                let tries = Rc::new(Cell::new(0u32));
+                glib::timeout_add_local(std::time::Duration::from_millis(5000), move || {
+                    tries.set(tries.get() + 1);
                     let ok = a.screenshot(&path);
+                    if !ok && tries.get() < 6 {
+                        return glib::ControlFlow::Continue;
+                    }
                     println!("SCREENSHOT {} {path}", if ok { "OK" } else { "FAILED" });
                     exit_code.set(if ok { 0 } else { 1 });
                     g.quit();
+                    glib::ControlFlow::Break
                 });
             }
             *app_cell.borrow_mut() = Some(app);
