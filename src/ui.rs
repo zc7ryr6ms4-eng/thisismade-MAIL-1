@@ -77,6 +77,15 @@ pub struct App {
     r_subject: gtk::Label,
     r_body: gtk::Label,
     r_att: gtk::FlowBox,
+    r_images: gtk::Box,
+    body_stack: gtk::Stack,
+    html_view: Option<crate::htmlview::HtmlView>,
+    banner: gtk::Box,
+    banner_label: gtk::Label,
+    banner_load: gtk::Button,
+    banner_always: gtk::Button,
+    /// UID, für die externe Bilder einmalig erlaubt wurden
+    remote_once: Cell<Option<u32>>,
     flag_btn: gtk::Button,
     quick: gtk::Entry,
     quick_hint: gtk::Label,
@@ -487,6 +496,26 @@ impl App {
         r_subject.set_margin_top(24);
         r_subject.set_margin_bottom(16);
         paper.append(&r_subject);
+        // Hinweisleiste (externe Bilder blockiert / HTML im Browser)
+        let banner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        banner.add_css_class("banner");
+        banner.set_margin_bottom(14);
+        let bic = icon("filter", 15);
+        bic.add_css_class("orange");
+        banner.append(&bic);
+        let banner_label = label("", "banner-text");
+        banner_label.set_hexpand(true);
+        banner_label.set_wrap(true);
+        banner.append(&banner_label);
+        let banner_load = pill("laden", None, &["small"]);
+        let banner_always = pill("immer laden", None, &["small"]);
+        let banner_browser = pill("im browser", None, &["small"]);
+        banner.append(&banner_load);
+        banner.append(&banner_always);
+        banner.append(&banner_browser);
+        banner.set_visible(false);
+        paper.append(&banner);
+
         let r_body = label("", "bodytext");
         r_body.set_wrap(true);
         r_body.set_wrap_mode(gtk::pango::WrapMode::WordChar);
@@ -494,7 +523,23 @@ impl App {
         r_body.set_use_markup(true);
         r_body.set_yalign(0.0);
         r_body.set_max_width_chars(110);
-        paper.append(&r_body);
+        let r_images = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        r_images.set_margin_top(16);
+        let text_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        text_box.append(&r_body);
+        text_box.append(&r_images);
+        let reader_scroll = gtk::ScrolledWindow::new();
+        reader_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        reader_scroll.set_child(Some(&text_box));
+        reader_scroll.set_vexpand(true);
+        let body_stack = gtk::Stack::new();
+        body_stack.set_vexpand(true);
+        body_stack.add_named(&reader_scroll, Some("text"));
+        let html_view = crate::htmlview::HtmlView::new();
+        if let Some(v) = &html_view {
+            body_stack.add_named(&v.widget, Some("html"));
+        }
+        paper.append(&body_stack);
         let r_att = gtk::FlowBox::new();
         r_att.set_selection_mode(gtk::SelectionMode::None);
         r_att.set_column_spacing(12);
@@ -503,16 +548,14 @@ impl App {
         r_att.set_homogeneous(false);
         r_att.set_max_children_per_line(4);
         paper.append(&r_att);
+        paper.set_vexpand(true);
         let pwrap = gtk::Box::new(gtk::Orientation::Vertical, 0);
         pwrap.set_margin_top(26);
-        pwrap.set_margin_bottom(26);
+        pwrap.set_margin_bottom(20);
         pwrap.set_margin_start(44);
         pwrap.set_margin_end(44);
         pwrap.append(&paper);
-        let reader_scroll = gtk::ScrolledWindow::new();
-        reader_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-        reader_scroll.set_child(Some(&pwrap));
-        reader.add_named(&reader_scroll, Some("msg"));
+        reader.add_named(&pwrap, Some("msg"));
         reader.set_visible_child_name("empty");
         reader_pane.append(&reader);
 
@@ -594,6 +637,14 @@ impl App {
             r_subject,
             r_body,
             r_att,
+            r_images,
+            body_stack,
+            html_view,
+            banner,
+            banner_label,
+            banner_load: banner_load.clone(),
+            banner_always: banner_always.clone(),
+            remote_once: Cell::new(None),
             flag_btn,
             quick,
             quick_hint,
@@ -691,6 +742,37 @@ impl App {
             glib::Propagation::Proceed
         });
         app.list.add_controller(keyc);
+        let a = app.clone();
+        banner_load.connect_clicked(move |_| {
+            if let Some(uid) = a.st.borrow().sel {
+                a.remote_once.set(Some(uid));
+            }
+            if let Some(uid) = a.st.borrow().sel {
+                a.render_reader(uid);
+            }
+        });
+        let a = app.clone();
+        banner_always.connect_clicked(move |_| {
+            {
+                let mut st = a.st.borrow_mut();
+                st.cfg.load_remote_images = true;
+                let _ = config::save(&st.cfg);
+            }
+            a.flash("Externe Bilder werden ab jetzt immer geladen (Menü → „Externe Bilder blockieren“)");
+            let sel = a.st.borrow().sel;
+            if let Some(uid) = sel {
+                a.render_reader(uid);
+            }
+        });
+        let a = app.clone();
+        banner_browser.connect_clicked(move |_| {
+            if let Some((_, _, f)) = a.selected_full() {
+                let allow = a.remote_allowed(f.uid);
+                let html = f.html.clone().unwrap_or_else(|| crate::html::text_to_html(&f.text));
+                let doc = crate::html::prepare(&html, &f.inline, &f.image_attachments(), allow);
+                crate::htmlview::open_in_browser(&a.win, &doc, f.uid);
+            }
+        });
         let a = app.clone();
         app.quick.connect_activate(move |_| a.quick_reply());
         let a = app.clone();
@@ -1419,13 +1501,7 @@ impl App {
                     to.push_str(&format!(" · Kopie: {}", f.cc.join(", ")));
                 }
                 self.r_to.set_text(&to);
-                let text: String = f.text.trim_end().chars().take(200_000).collect();
-                let text = if text.trim().is_empty() && !f.attachments.is_empty() {
-                    "(nur Anhänge)".to_string()
-                } else {
-                    text
-                };
-                self.r_body.set_markup(&linkify(&text));
+                self.show_body(&f);
                 self.r_att.set_visible(!f.attachments.is_empty());
                 for att in f.attachments.iter() {
                     self.r_att.insert(&self.attachment_chip(att), -1);
@@ -1438,10 +1514,71 @@ impl App {
             }
             None => {
                 self.r_to.set_text("");
+                self.banner.set_visible(false);
+                self.clear_images();
+                self.body_stack.set_visible_child_name("text");
                 self.r_body.set_text("Inhalt wird geladen …");
                 self.r_att.set_visible(false);
             }
         }
+    }
+
+    fn remote_allowed(&self, uid: u32) -> bool {
+        self.st.borrow().cfg.load_remote_images || self.remote_once.get() == Some(uid)
+    }
+
+    fn clear_images(&self) {
+        while let Some(c) = self.r_images.first_child() {
+            self.r_images.remove(&c);
+        }
+    }
+
+    /// Inhalt anzeigen: HTML (mit Bildern) in der WebKit-Ansicht, sonst Text + Bilder.
+    fn show_body(&self, f: &Full) {
+        let images = f.image_attachments();
+        let allow = self.remote_allowed(f.uid);
+        let remote = f.html.as_deref().map(crate::html::has_remote).unwrap_or(false);
+        self.clear_images();
+        if let Some(view) = &self.html_view {
+            if f.html.is_some() || !images.is_empty() {
+                let html = f.html.clone().unwrap_or_else(|| crate::html::text_to_html(&f.text));
+                view.load(&crate::html::prepare(&html, &f.inline, &images, allow));
+                self.body_stack.set_visible_child_name("html");
+                self.banner.set_visible(remote && !allow);
+                self.banner_label
+                    .set_text("Externe Bilder wurden zum Schutz deiner Privatsphäre blockiert.");
+                self.banner_load.set_visible(true);
+                self.banner_always.set_visible(true);
+                return;
+            }
+        }
+        // Textansicht (macOS bzw. reine Textmails)
+        self.body_stack.set_visible_child_name("text");
+        let text: String = f.text.trim_end().chars().take(200_000).collect();
+        let text = if text.trim().is_empty() && !f.attachments.is_empty() {
+            "(nur Anhänge)".to_string()
+        } else {
+            text
+        };
+        self.r_body.set_markup(&linkify(&text));
+        for (_, data) in images.iter() {
+            let bytes = glib::Bytes::from(data);
+            if let Ok(tex) = gtk::gdk::Texture::from_bytes(&bytes) {
+                let pic = gtk::Picture::for_paintable(&tex);
+                pic.set_can_shrink(true);
+                pic.set_content_fit(gtk::ContentFit::ScaleDown);
+                pic.set_halign(gtk::Align::Start);
+                pic.set_size_request(-1, tex.height().min(480));
+                pic.add_css_class("mail-image");
+                self.r_images.append(&pic);
+            }
+        }
+        // HTML ohne eingebettete Ansicht (macOS): gestaltete Fassung im Browser anbieten
+        self.banner.set_visible(f.html.is_some());
+        self.banner_label
+            .set_text("Diese E-Mail ist gestaltet (HTML). Die vollständige Ansicht mit Bildern öffnet sich im Browser.");
+        self.banner_load.set_visible(false);
+        self.banner_always.set_visible(false);
     }
 
     fn update_flag_button(&self, flagged: bool) {
@@ -1706,11 +1843,12 @@ impl App {
         bx.set_margin_bottom(6);
         bx.set_margin_start(6);
         bx.set_margin_end(6);
-        let entries: [(&str, &str); 6] = [
+        let entries: [(&str, &str); 7] = [
             ("Neue E-Mail   Strg+N", "compose"),
             ("Konto hinzufügen", "add"),
             ("Konto bearbeiten", "edit"),
             ("Vollbild   F11", "fullscreen"),
+            ("Externe Bilder: umschalten", "remote"),
             ("Über MAIL-1", "about"),
             ("Beenden   Strg+Q", "quit"),
         ];
@@ -1734,6 +1872,23 @@ impl App {
                         crate::account::open(&a, if n > 0 { Some(idx.unwrap_or(0).min(n - 1)) } else { None });
                     }
                     "fullscreen" => a.toggle_fullscreen(),
+                    "remote" => {
+                        let now = {
+                            let mut st = a.st.borrow_mut();
+                            st.cfg.load_remote_images = !st.cfg.load_remote_images;
+                            let _ = config::save(&st.cfg);
+                            st.cfg.load_remote_images
+                        };
+                        a.flash(if now {
+                            "Externe Bilder: immer laden"
+                        } else {
+                            "Externe Bilder: blockiert (Datenschutz)"
+                        });
+                        let sel = a.st.borrow().sel;
+                        if let Some(uid) = sel {
+                            a.render_reader(uid);
+                        }
+                    }
                     "about" => a.about(),
                     _ => a.gapp.quit(),
                 }

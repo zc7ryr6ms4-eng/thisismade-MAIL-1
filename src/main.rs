@@ -15,6 +15,8 @@ mod compose;
 mod config;
 mod demo;
 mod display;
+mod html;
+mod htmlview;
 mod icons;
 mod mail;
 mod style;
@@ -130,7 +132,7 @@ fn main() -> std::process::ExitCode {
                 let a = app.clone();
                 let exit_code = exit_code.clone();
                 let g = g.clone();
-                glib::timeout_add_local_once(std::time::Duration::from_millis(2500), move || {
+                glib::timeout_add_local_once(std::time::Duration::from_millis(5000), move || {
                     let ok = a.screenshot(&path);
                     println!("SCREENSHOT {} {path}", if ok { "OK" } else { "FAILED" });
                     exit_code.set(if ok { 0 } else { 1 });

@@ -138,6 +138,12 @@ button.file:hover { background-color: #ffffff; }
 .file-name { font-size: 13px; }
 .file-size { font-size: 11px; color: #808085; }
 
+.banner {
+  border: 1px solid #ffcfa8; background-color: #fff4ea; border-radius: 8px; padding: 8px 10px;
+}
+.banner-text { font-size: 12.5px; color: #6a4a30; }
+.mail-image { border: 1px solid #d6d6d6; border-radius: 8px; }
+
 /* 04/05 Tasten */
 .keys { border-top: 1px solid #bdbdbf; padding: 18px 44px 22px 44px; }
 button.key {

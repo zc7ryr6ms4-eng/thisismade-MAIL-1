@@ -15,6 +15,7 @@
     <ul>
       <li>Mehrere IMAP-Konten, Ordner mit Zählern</li>
       <li>Lesen, Antworten, Allen antworten, Weiterleiten, Schnellantwort</li>
+      <li>HTML-Mails mit Bildern, externe Bilder erst nach Klick</li>
       <li>Anhänge senden und speichern</li>
       <li>Archivieren, Löschen, Werbung, Markieren</li>
       <li>Passwörter im GNOME-Schlüsselbund</li>
@@ -33,6 +34,7 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.2.0" date="2026-11-28"/>
     <release version="1.1.0" date="2026-11-28"/>
     <release version="1.0.0" date="2026-11-28"/>
   </releases>

@@ -48,7 +48,7 @@ fi
 
 if [[ -z "$DEB" && -f "$HERE/build-deb.sh" && -f "$HERE/Cargo.toml" ]] && command -v cargo >/dev/null; then
   echo "==> Baue Paket aus dem Quellordner"
-  sudo apt-get install -y libgtk-4-dev libssl-dev libdbus-1-dev pkg-config librsvg2-bin
+  sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libssl-dev libdbus-1-dev pkg-config librsvg2-bin
   bash "$HERE/build-deb.sh"
   DEB="$(pick "$HERE"/dist/${PKG}_*_"$ARCH".deb)"
 fi

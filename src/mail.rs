@@ -75,6 +75,28 @@ pub struct Full {
     pub attachments: Vec<Attachment>,
     pub message_id: String,
     pub references: String,
+    /// HTML-Fassung (nur wenn die Mail wirklich HTML enthält)
+    pub html: Option<String>,
+    /// eingebettete Teile (Bilder mit Content-ID)
+    pub inline: Vec<crate::html::Inline>,
+}
+
+impl Full {
+    /// Bild-Anhänge, die nicht schon eingebettet im HTML stehen.
+    pub fn image_attachments(&self) -> Vec<(String, Vec<u8>)> {
+        let html = self.html.as_deref().unwrap_or("");
+        self.attachments
+            .iter()
+            .filter(|a| crate::html::is_image(&a.mime.to_lowercase()))
+            .filter(|a| {
+                !self
+                    .inline
+                    .iter()
+                    .any(|i| i.data == a.data && html.contains(&format!("cid:{}", i.cid)))
+            })
+            .map(|a| (a.mime.to_lowercase(), a.data.clone()))
+            .collect()
+    }
 }
 
 /// Eine zu sendende Nachricht.
@@ -200,6 +222,15 @@ pub fn parse_full(uid: u32, raw: &[u8]) -> Full {
     f.message_id = m.message_id().map(|s| s.to_string()).unwrap_or_default();
     if let Some(list) = m.references().as_text_list() {
         f.references = list.iter().map(|r| format!("<{r}>")).collect::<Vec<_>>().join(" ");
+    }
+    let (html, inline) = crate::html::extract(&m);
+    f.html = html;
+    f.inline = inline;
+    if f.text.trim().is_empty() {
+        if let Some(h) = &f.html {
+            // reine HTML-Mail ohne Textteil: Text für Vorschau/Zitat aus dem HTML
+            f.text = m.body_text(0).map(|c| c.into_owned()).unwrap_or_else(|| h.clone());
+        }
     }
     for part in m.attachments() {
         let name = part.attachment_name().unwrap_or("anhang").to_string();
@@ -1589,6 +1620,39 @@ mod tests {
         assert_eq!(swap_signature("Text", "", "Lena").as_deref(), Some("Text\n\n-- \nLena"));
         // auf leere Signatur wechseln → Trenner verschwindet
         assert_eq!(swap_signature("Text\n\n-- \nMax", "Max", "").as_deref(), Some("Text"));
+    }
+
+    #[test]
+    fn html_with_inline_image() {
+        use lettre::message::{header::ContentType, Attachment as LAtt, MultiPart, SinglePart};
+        let png = vec![0x89, b'P', b'N', b'G', 1, 2, 3];
+        let msg = lettre::Message::builder()
+            .from("A <a@example.org>".parse().unwrap())
+            .to("b@example.org".parse().unwrap())
+            .subject("Newsletter")
+            .multipart(
+                MultiPart::alternative()
+                    .singlepart(SinglePart::plain("Hallo Text".to_string()))
+                    .multipart(
+                        MultiPart::related()
+                            .singlepart(SinglePart::html("<h1>Hallo</h1><img src=\"cid:logo123\">".to_string()))
+                            .singlepart(LAtt::new_inline("logo123".into()).body(png.clone(), ContentType::parse("image/png").unwrap())),
+                    ),
+            )
+            .unwrap();
+        let f = parse_full(1, &msg.formatted());
+        let html = f.html.clone().expect("HTML erkannt");
+        assert!(html.contains("<h1>Hallo</h1>"));
+        assert_eq!(f.inline.len(), 1);
+        assert_eq!(f.inline[0].cid, "logo123");
+        assert_eq!(f.inline[0].data, png);
+        let doc = crate::html::prepare(&html, &f.inline, &f.image_attachments(), false);
+        assert!(doc.contains(&format!("data:image/png;base64,{}", crate::html::base64(&png))));
+        assert!(!doc.contains("cid:logo123"));
+        // eingebettetes Logo wird nicht zusätzlich als Anhangbild angezeigt
+        assert!(f.image_attachments().is_empty());
+        // reine Textmail: kein HTML
+        assert!(parse_full(2, RAW).html.is_none());
     }
 
     #[test]

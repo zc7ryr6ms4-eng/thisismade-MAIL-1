@@ -5,6 +5,8 @@ set -euxo pipefail
 . /etc/os-release
 echo "== $PRETTY_NAME · GTK $(pkg-config --modversion gtk4)"
 export GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1
+# WebKit im Docker-Container: kein Namespace-Sandbox, kein GPU-Puffer (nur CI!)
+export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1
 
 cargo build --release
 cargo test --release

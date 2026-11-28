@@ -27,7 +27,8 @@ Ohne Konto ausprobieren: `thisismade-mail-1 --demo`
 - Mehrere IMAP-Konten, Serverdaten bekannter Anbieter werden automatisch eingetragen (Gmail, GMX, WEB.DE, Posteo, mailbox.org, iCloud, Telekom, Yahoo, Fastmail …)
 - Drei Spalten wie Apple Mail: Postfächer · Nachrichtenliste mit Vorschau · Leseansicht
 - Antworten, Allen antworten, Weiterleiten, Schnellantwort direkt unter der Nachricht
-- Anhänge senden und speichern, Links anklickbar
+- **HTML-Mails mit Bildern** wie vom Absender gestaltet (WebKitGTK, ohne JavaScript); eingebettete Bilder und Bild-Anhänge werden direkt angezeigt. Externe Bilder aus dem Netz (oft Tracking-Pixel) erst nach Klick auf „laden“ bzw. „immer laden“. macOS: Bilder direkt, gestaltete Fassung per „im browser“
+- Anhänge senden und speichern, Links öffnen im Browser
 - Archivieren, Löschen (Papierkorb), Werbung, Markieren, Filter „ungelesen“ / „markiert“, Suche
 - Rotes LED-Display: ungelesen / gesamt, Abrufstatus, Lauflicht beim Synchronisieren
 - Abruf alle 2 Minuten, GNOME-Benachrichtigung bei neuen E-Mails
@@ -63,7 +64,7 @@ Ohne Konto ausprobieren: `thisismade-mail-1 --demo`
 ## Selbst bauen
 
 ```bash
-sudo apt install build-essential pkg-config libgtk-4-dev libssl-dev libdbus-1-dev librsvg2-bin
+sudo apt install build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libssl-dev libdbus-1-dev librsvg2-bin
 cargo build --release
 bash build-deb.sh        # → dist/thisismade-mail-1_*_ubuntu26.04_amd64.deb
 ```

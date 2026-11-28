@@ -79,6 +79,8 @@ impl Account {
 #[serde(default)]
 pub struct Config {
     pub accounts: Vec<Account>,
+    /// Bilder aus dem Netz in HTML-Mails laden (Standard: nein – Tracking-Schutz)
+    pub load_remote_images: bool,
 }
 
 pub fn config_dir() -> PathBuf {

@@ -49,13 +49,13 @@ Architecture: $ARCH
 Installed-Size: $SIZE
 Maintainer: thisismade <noreply@github.com>
 Homepage: https://github.com/zc7ryr6ms4-eng/thisismade-MAIL-1
-Depends: libc6, libgtk-4-1 (>= 4.12), libglib2.0-0t64 | libglib2.0-0, libcairo2, libpango-1.0-0, libgdk-pixbuf-2.0-0, libssl3t64 | libssl3, libdbus-1-3, ca-certificates
+Depends: libc6, libgtk-4-1 (>= 4.12), libwebkitgtk-6.0-4, libglib2.0-0t64 | libglib2.0-0, libcairo2, libpango-1.0-0, libgdk-pixbuf-2.0-0, libssl3t64 | libssl3, libdbus-1-3, ca-certificates
 Recommends: gnome-keyring, fonts-inter, fonts-dejavu-core
 Description: E-Mail-Programm im thisismade-Design (Rust, GTK4)
  thisismade MAIL-1 ist ein E-Mail-Programm für GNOME. Aufbau wie Apple
  Mail (Postfächer, Liste, Leseansicht), gestaltet wie die Gerätefront des
  thisismade CDP-2 mit rotem LED-Display. IMAP und SMTP, mehrere Konten,
- Anhänge, Schnellantwort, Passwörter im GNOME-Schlüsselbund.
+ HTML-Mails mit Bildern, Anhänge, Schnellantwort, Passwörter im GNOME-Schlüsselbund.
 CTRL
 
 cat > "$ROOT/DEBIAN/postinst" <<'POST'

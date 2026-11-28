@@ -1,4 +1,12 @@
-## thisismade MAIL-1 1.1.0
+## thisismade MAIL-1 1.2.0
+
+**Neu in 1.2.0**
+- HTML-Mails werden gestaltet angezeigt – mit Layout, Farben und Bildern (Ubuntu/Debian: WebKitGTK, ohne JavaScript)
+- Eingebettete Bilder und Bild-Anhänge erscheinen direkt in der Nachricht (auch auf macOS)
+- Externe Bilder (Tracking-Schutz) erst nach Klick: „laden“ / „immer laden“; Umschalten im Menü
+- Links in Mails öffnen im Standardbrowser; macOS: „im browser“ zeigt die gestaltete Fassung
+
+## Version 1.1.0
 
 **Neu in 1.1.0**
 - IMAP/SMTP nur verschlüsselt, Verschlüsselung pro Server wählbar (SSL/TLS | STARTTLS), STARTTLS ist Pflicht

@@ -28,6 +28,7 @@ fn ts(days_ago: i64, h: i64, m: i64) -> i64 {
 
 pub fn load(app: &Rc<App>) {
     let cfg = Config {
+        load_remote_images: false,
         accounts: vec![
             Account {
                 id: "demo1".into(),
@@ -154,5 +155,79 @@ pub fn open(app: &Rc<App>, folder: &str) {
             },
         ));
     }
+    // gestaltete HTML-Mail mit eingebettetem Bild (und blockiertem Tracking-Pixel)
+    let uid = 101;
+    let text = "MAIL-1 zeigt jetzt Bilder. Gestaltete E-Mails erscheinen so, wie der Absender sie entworfen hat.";
+    let date = ts(0, 19, 5);
+    items.insert(
+        0,
+        Summary {
+            uid,
+            from_name: "thisismade Studio".into(),
+            from_addr: "news@thisismade.example".into(),
+            subject: "Neu: HTML-Mails mit Bildern".into(),
+            date,
+            preview: text.into(),
+            seen: false,
+            flagged: false,
+            answered: false,
+            attach: false,
+            size: 0,
+        },
+    );
+    bodies.push((
+        "INBOX".to_string(),
+        Full {
+            uid,
+            from_name: "thisismade Studio".into(),
+            from_addr: "news@thisismade.example".into(),
+            to: vec!["Ich <ich@mail.example>".into()],
+            subject: "Neu: HTML-Mails mit Bildern".into(),
+            date,
+            text: text.into(),
+            html: Some(DEMO_HTML.into()),
+            inline: vec![crate::html::Inline {
+                cid: "hero@demo".into(),
+                mime: "image/png".into(),
+                data: demo_png(),
+            }],
+            message_id: "demo-html@thisismade.example".into(),
+            ..Default::default()
+        },
+    ));
     app.demo_list(items, bodies);
+}
+
+const DEMO_HTML: &str = r#"<div style="max-width:640px">
+<img src="cid:hero@demo" alt="" style="width:100%;border-radius:12px;display:block">
+<h2 style="font-weight:500;letter-spacing:-0.4px;margin:22px 0 8px">MAIL-1 zeigt jetzt Bilder</h2>
+<p>Gestaltete E-Mails erscheinen so, wie der Absender sie entworfen hat – mit Layout, Farben,
+Tabellen und eingebetteten Bildern.</p>
+<table cellpadding="0" cellspacing="0"><tr>
+<td style="background:#ff6600;border-radius:8px;padding:10px 18px"><a href="https://github.com/zc7ryr6ms4-eng/thisismade-MAIL-1" style="color:#fff;text-decoration:none">Mehr erfahren</a></td>
+<td style="padding-left:14px;color:#808085;font-size:13px">Links öffnen im Browser</td>
+</tr></table>
+<p style="color:#808085;font-size:12px;margin-top:28px">Bilder aus dem Netz (wie dieses Zählpixel) werden zum Schutz der Privatsphäre erst nach Klick geladen.</p>
+<img src="https://tracker.example/pixel.gif" width="1" height="1" alt="">
+</div>"#;
+
+/// Erzeugt ein Beispielbild (oranger Verlauf mit Punktraster) als PNG.
+fn demo_png() -> Vec<u8> {
+    let (w, h) = (640u32, 200u32);
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let t = x as f32 / w as f32;
+            let dot = x % 16 == 8 && y % 16 == 8;
+            if dot {
+                px.extend_from_slice(&[255, 220, 190, 255]);
+            } else {
+                px.extend_from_slice(&[255, (96.0 + 50.0 * t) as u8, (10.0 + 30.0 * t) as u8, 255]);
+            }
+        }
+    }
+    let bytes = gtk::glib::Bytes::from_owned(px);
+    let tex = gtk::gdk::MemoryTexture::new(w as i32, h as i32, gtk::gdk::MemoryFormat::R8g8b8a8, &bytes, (w * 4) as usize);
+    use gtk::prelude::TextureExt;
+    tex.save_to_png_bytes().to_vec()
 }
