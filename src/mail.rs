@@ -2071,7 +2071,7 @@ mod tests {
             sd.html = Some(html);
             sd.inline = inline;
             let got = parse_full(2, &build_message(&acc, &sd).unwrap().formatted());
-            let h = got.html.expect("HTML gesendet");
+            let h = got.html.clone().expect("HTML gesendet");
             assert!(h.contains("Meine Antwort") && h.contains("Gestaltet") && h.contains("color:#f60"));
             assert!(!h.to_ascii_lowercase().contains("<script"), "Skript entschärft");
             let doc = crate::html::prepare(&h, &got.inline, &got.image_attachments(), false);
