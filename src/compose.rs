@@ -315,6 +315,7 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
             let account = app.st.borrow().cfg.accounts[i].clone();
             if let Err(e) = mail::build_message(&account, &draft) {
                 status.set_text(&e);
+                crate::ui::send_error_dialog(&win2, &e);
                 return;
             }
             let Some(pw) = config::get_password(&account) else {
@@ -347,6 +348,7 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
                             status.remove_css_class("hint");
                             status.add_css_class("error");
                             status.set_text(&e);
+                            crate::ui::send_error_dialog(&win3, &e);
                         }
                     }
                 }

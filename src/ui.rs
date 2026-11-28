@@ -180,6 +180,26 @@ fn spacer() -> gtk::Box {
 
 const WEEKDAYS: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 
+/// Deutlich sichtbare Meldung, wenn eine Mail nicht gesendet werden konnte.
+pub fn send_error_dialog(parent: &impl IsA<gtk::Window>, err: &str) {
+    let hint = if err.contains("Ungültige Adresse") {
+        "Bitte die Empfängeradresse prüfen (Format: name@beispiel.de oder Name <name@beispiel.de>)."
+    } else if err.to_lowercase().contains("auth") || err.contains("535") || err.contains("Anmeldung") {
+        "Der Postausgangsserver hat die Anmeldung abgelehnt. Bitte Passwort bzw. App-Passwort unter „konto“ prüfen."
+    } else if err.to_lowercase().contains("tls") || err.contains("STARTTLS") {
+        "Die verschlüsselte Verbindung zum Postausgangsserver kam nicht zustande. Bitte unter „konto“ Port und Verschlüsselung (465 = SSL/TLS, 587 = STARTTLS) prüfen."
+    } else {
+        "Die Nachricht wurde nicht gesendet. Bitte die Verbindung und die Kontoeinstellungen prüfen."
+    };
+    gtk::AlertDialog::builder()
+        .modal(true)
+        .message("Senden fehlgeschlagen")
+        .detail(format!("{hint}\n\nDetails: {err}"))
+        .buttons(["OK"])
+        .build()
+        .show(Some(parent));
+}
+
 pub fn short_date(ts: i64) -> String {
     if ts <= 0 {
         return String::new();
@@ -1734,6 +1754,7 @@ impl App {
                     Err(e) => {
                         a.quick_hint.set_text("FEHLER BEIM SENDEN");
                         a.flash(&e);
+                        send_error_dialog(&a.win, &e);
                     }
                 }
             }

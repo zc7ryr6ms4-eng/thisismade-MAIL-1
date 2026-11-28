@@ -150,10 +150,7 @@ fn addr_strings(a: Option<&mail_parser::Address>) -> Vec<String> {
     a.iter()
         .filter_map(|x| {
             let addr = x.address()?;
-            Some(match x.name() {
-                Some(n) if !n.trim().is_empty() && n != addr => format!("{} <{}>", n.trim(), addr),
-                _ => addr.to_string(),
-            })
+            Some(format_mailbox(x.name().unwrap_or(""), addr))
         })
         .collect()
 }
@@ -997,22 +994,90 @@ pub fn spawn(idx: usize, gen: u64, acc: Account, pw: String, tx: async_channel::
 
 // ------------------------------------------------------------------ SMTP
 
+/// Zerlegt eine Empfängerliste an Komma/Semikolon – aber nicht innerhalb von
+/// "…" oder <…> (Namen wie „Müller, Jürgen“ bleiben zusammen).
+pub fn split_recipients(list: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut cur = String::new();
+    let (mut quoted, mut angle) = (false, false);
+    let mut chars = list.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quoted => {
+                cur.push(c);
+                if let Some(n) = chars.next() {
+                    cur.push(n);
+                }
+                continue;
+            }
+            '"' => quoted = !quoted,
+            '<' if !quoted => angle = true,
+            '>' if !quoted => angle = false,
+            ',' | ';' if !quoted && !angle => {
+                if !cur.trim().is_empty() {
+                    out.push(cur.trim().to_string());
+                }
+                cur.clear();
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_string());
+    }
+    out
+}
+
+/// Ein Empfänger „Name <adresse>“, „"Name, X" <adresse>“ oder nur „adresse“.
+/// Der Name darf beliebige Zeichen enthalten (wird beim Senden korrekt kodiert).
+pub fn parse_mailbox(s: &str) -> Result<lettre::message::Mailbox, String> {
+    let s = s.trim();
+    let (name, addr) = match (s.rfind('<'), s.rfind('>')) {
+        (Some(a), Some(b)) if a < b => (s[..a].trim(), s[a + 1..b].trim()),
+        _ => ("", s),
+    };
+    let name = name.trim_matches('"').replace("\\\"", "\"").trim().to_string();
+    let address: lettre::Address = addr.parse().map_err(|_| format!("Ungültige Adresse: {s}"))?;
+    Ok(lettre::message::Mailbox::new(
+        if name.is_empty() { None } else { Some(name) },
+        address,
+    ))
+}
+
 fn mailboxes(list: &str) -> Result<Vec<lettre::message::Mailbox>, String> {
-    list.split([',', ';'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.parse::<lettre::message::Mailbox>().map_err(|_| format!("Ungültige Adresse: {s}")))
-        .collect()
+    split_recipients(list).iter().map(|s| parse_mailbox(s)).collect()
+}
+
+/// Anzeige-/Bearbeitungsform „Name <adresse>“; Namen mit Sonderzeichen in Anführungszeichen.
+pub fn format_mailbox(name: &str, addr: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() || name == addr {
+        return addr.to_string();
+    }
+    if name.contains([',', ';', '"', '<', '>', '@', ':']) {
+        format!("\"{}\" <{addr}>", name.replace('"', "\\\""))
+    } else {
+        format!("{name} <{addr}>")
+    }
 }
 
 pub fn build_message(acc: &Account, d: &Draft) -> Result<lettre::Message, String> {
     use lettre::message::{header::ContentType, Attachment as LAtt, MultiPart, SinglePart};
-    let from: lettre::message::Mailbox = if acc.name.trim().is_empty() {
-        acc.email.trim().parse()
-    } else {
-        format!("{} <{}>", acc.name.trim(), acc.email.trim()).parse()
-    }
-    .map_err(|_| format!("Ungültige Absenderadresse: {}", acc.email))?;
+    let from_addr: lettre::Address = acc
+        .email
+        .trim()
+        .parse()
+        .map_err(|_| format!("Ungültige Absenderadresse: {}", acc.email))?;
+    let from = lettre::message::Mailbox::new(
+        if acc.name.trim().is_empty() {
+            None
+        } else {
+            Some(acc.name.trim().to_string())
+        },
+        from_addr,
+    );
     let to = mailboxes(&d.to)?;
     let cc = mailboxes(&d.cc)?;
     if to.is_empty() && cc.is_empty() {
@@ -1184,11 +1249,7 @@ fn quote(text: &str) -> String {
 
 pub fn reply_draft(m: &Full, own: &str, all: bool, when: &str) -> Draft {
     let to = if m.reply_to.is_empty() {
-        if m.from_name.is_empty() || m.from_name == m.from_addr {
-            m.from_addr.clone()
-        } else {
-            format!("{} <{}>", m.from_name, m.from_addr)
-        }
+        format_mailbox(&m.from_name, &m.from_addr)
     } else {
         m.reply_to.clone()
     };
@@ -1241,6 +1302,41 @@ pub fn forward_draft(m: &Full, when: &str) -> Draft {
 }
 
 // ------------------------------------------------------------------ Selbsttest (CI, echter Server)
+
+/// Wartet (bis ~10 s), bis eine Mail mit diesem Betreff im Eingang liegt, und lädt sie.
+fn wait_for(w: &mut Worker, rx: &async_channel::Receiver<Tagged>, subject: &str) -> Result<Full, String> {
+    for _ in 0..20 {
+        w.exec(&Cmd::Open("INBOX".into()))?;
+        let mut uid = None;
+        let mut found = None;
+        for ev in drain(rx) {
+            match ev {
+                Ev::List(_, _, items, _) => uid = items.iter().find(|s| s.subject == subject).map(|s| s.uid),
+                Ev::Bodies(_, _, b) => {
+                    if let Some(f) = b.into_iter().find(|f| f.subject == subject) {
+                        found = Some(f);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if found.is_none() {
+            if let Some(u) = uid {
+                w.exec(&Cmd::Body("INBOX".into(), u))?;
+                for ev in drain(rx) {
+                    if let Ev::Body(_, _, f) = ev {
+                        found = Some(f);
+                    }
+                }
+            }
+        }
+        if let Some(f) = found {
+            return Ok(f);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err(format!("FEHLER: Mail „{subject}“ kam nicht an"))
+}
 
 fn drain(rx: &async_channel::Receiver<Tagged>) -> Vec<Ev> {
     let mut v = vec![];
@@ -1529,6 +1625,56 @@ pub fn selftest_imap(spec: &str) -> Result<String, String> {
             &mut log,
         )?;
         check(f.from_name == "Selbst Test", "empfangene Mail: Absendername", &mut log)?;
+        // --- Antworten: auf eine Mail eines Absenders mit Komma/Klammern im Namen
+        let tricky = Account {
+            name: "Müller, Jürgen (Studio) Dr.".into(),
+            ..acc.clone()
+        };
+        let q_subject = "Frage zur Gerätefront";
+        send(
+            &tricky,
+            pw,
+            &Draft {
+                to: acc.email.clone(),
+                subject: q_subject.into(),
+                body: "Passt das so?".into(),
+                ..Default::default()
+            },
+        )?;
+        let original = wait_for(&mut w, &rx, q_subject)?;
+        check(
+            original.from_name == "Müller, Jürgen (Studio) Dr.",
+            "Name mit Komma/Klammern korrekt empfangen",
+            &mut log,
+        )?;
+        let mut rd = reply_draft(&original, "niemand@localhost", false, "heute");
+        rd.body = with_signature("Ja, passt.", &rd.body, &acc.signature);
+        println!("info Antwort an: {}", rd.to);
+        send(&acc, pw, &rd).map_err(|e| format!("FEHLER: Antwort senden – {e}"))?;
+        let reply = wait_for(&mut w, &rx, &format!("Re: {q_subject}"))?;
+        check(
+            reply.text.contains("Ja, passt.") && reply.text.contains("> Passt das so?"),
+            "Antwort gesendet und empfangen (mit Zitat)",
+            &mut log,
+        )?;
+        check(
+            reply.references.contains(&original.message_id),
+            "Antwort verweist auf das Original (References)",
+            &mut log,
+        )?;
+        // Allen antworten mit Kopie
+        let ra = reply_draft(&original, "niemand@localhost", true, "heute");
+        send(
+            &acc,
+            pw,
+            &Draft {
+                cc: acc.email.clone(),
+                ..ra
+            },
+        )
+        .map_err(|e| format!("FEHLER: Allen antworten – {e}"))?;
+        log.push("ok   Allen antworten gesendet".into());
+
         w.exec(&Cmd::Sync)?;
         let sent_ok = w.folders.iter().any(|x| x.role == Role::Sent && x.total > 0);
         check(sent_ok, "Kopie im Ordner „Gesendet“", &mut log)?;
@@ -1649,6 +1795,39 @@ mod tests {
         assert!(f.image_attachments().is_empty());
         // reine Textmail: kein HTML
         assert!(parse_full(2, RAW).html.is_none());
+    }
+
+    #[test]
+    fn recipients() {
+        assert_eq!(
+            split_recipients("\"Müller, Jürgen\" <j@x.de>, Dr. Max (Firma) <m@x.de>; a@b.c"),
+            vec!["\"Müller, Jürgen\" <j@x.de>", "Dr. Max (Firma) <m@x.de>", "a@b.c"]
+        );
+        for s in [
+            "\"Müller, Jürgen\" <j@x.de>",
+            "Dr. Max (Firma) <m@x.de>",
+            "a@b.c",
+            "Jürgen <j@x.de>",
+        ] {
+            assert!(parse_mailbox(s).is_ok(), "{s}");
+        }
+        assert!(parse_mailbox("kein-at-zeichen").is_err());
+        let mb = parse_mailbox("\"Müller, Jürgen\" <j@x.de>").unwrap();
+        assert_eq!(mb.name.as_deref(), Some("Müller, Jürgen"));
+        assert_eq!(format_mailbox("Müller, Jürgen", "j@x.de"), "\"Müller, Jürgen\" <j@x.de>");
+        // Antwort auf Absender mit Komma im Namen lässt sich bauen
+        let raw = b"From: \"Doe, John (Firma)\" <john@example.org>\r\nTo: ich@example.org\r\nSubject: Frage\r\nMessage-ID: <q1@example.org>\r\n\r\nHallo?\r\n";
+        let f = parse_full(1, raw);
+        let d = reply_draft(&f, "ich@example.org", true, "heute");
+        let acc = Account {
+            name: "Ich, Selbst".into(),
+            email: "ich@example.org".into(),
+            ..Default::default()
+        };
+        let msg = build_message(&acc, &d).expect("Antwort muss sich bauen lassen");
+        let out = String::from_utf8(msg.formatted()).unwrap();
+        assert!(out.contains("In-Reply-To: <q1@example.org>"));
+        assert!(out.contains("john@example.org"));
     }
 
     #[test]

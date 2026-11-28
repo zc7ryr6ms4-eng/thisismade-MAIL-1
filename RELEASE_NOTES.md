@@ -1,4 +1,10 @@
-## thisismade MAIL-1 1.2.0
+## thisismade MAIL-1 1.2.1
+
+**Behoben in 1.2.1**
+- Antworten wurden nicht gesendet, wenn der Name des Absenders Sonderzeichen enthielt (z. B. „Müller, Jürgen“, „Dr. Max“, „(Firma)“) – Adressen werden jetzt robust verarbeitet
+- Senden fehlgeschlagen? Jetzt erscheint ein deutliches Fenster mit Grund und Lösungshinweis
+
+## Version 1.2.0
 
 **Neu in 1.2.0**
 - HTML-Mails werden gestaltet angezeigt – mit Layout, Farben und Bildern (Ubuntu/Debian: WebKitGTK, ohne JavaScript)
