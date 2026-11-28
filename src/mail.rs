@@ -94,6 +94,85 @@ impl Full {
     }
 }
 
+/// Original-Mail, die als HTML unter Antwort/Weiterleitung mitgeschickt wird.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Quote {
+    /// Zeile im Text, ab der das Zitat beginnt („Am … schrieb …:“ bzw. „---------- Weitergeleitete …“)
+    pub header_plain: String,
+    /// dieselbe Kopfzeile(n) als HTML
+    pub header_html: String,
+    /// Original-HTML (entschärft, Bilder per cid:)
+    pub html: String,
+    /// Bilder des Originals
+    pub inline: Vec<crate::html::Inline>,
+    /// true = eingerückt zitieren (Antwort), false = vollständig (Weiterleitung)
+    pub cite: bool,
+}
+
+impl Quote {
+    /// HTML-Block mit Kopfzeile und Original.
+    pub fn block(&self) -> String {
+        if self.cite {
+            format!(
+                "<div style=\"margin-top:18px\">{}</div><blockquote type=\"cite\" style=\"margin:6px 0 0 .8ex;border-left:2px solid #bdbdbf;padding-left:1.2ex\">{}</blockquote>",
+                self.header_html, self.html
+            )
+        } else {
+            format!("<div style=\"margin-top:18px\">{}</div><div>{}</div>", self.header_html, self.html)
+        }
+    }
+}
+
+/// Original als HTML aufbereiten: entschärfen, direkt eingebettete Bilder (data:)
+/// wieder als eigene Bild-Teile (cid:) anhängen – das zeigen alle Mailprogramme an.
+fn quote_from(m: &Full, header_plain: String, header_html: String, cite: bool) -> Option<Quote> {
+    let src = m.html.as_ref()?;
+    let mut html = crate::html::sanitize_for_resend(src);
+    let mut inline = vec![];
+    let lower = html.to_ascii_lowercase();
+    for i in m.inline.iter().filter(|i| !i.cid.is_empty()) {
+        if lower.contains(&format!("cid:{}", i.cid.to_ascii_lowercase())) {
+            inline.push(i.clone());
+        }
+    }
+    for (n, i) in m.inline.iter().filter(|i| i.cid.is_empty()).enumerate() {
+        let uri = format!("data:{};base64,{}", i.mime, crate::html::base64(&i.data));
+        if html.contains(&uri) {
+            let cid = format!("orig{n}.{}@thisismade-mail-1", m.uid);
+            html = html.replace(&uri, &format!("cid:{cid}"));
+            inline.push(crate::html::Inline {
+                cid,
+                mime: i.mime.clone(),
+                data: i.data.clone(),
+            });
+        }
+    }
+    Some(Quote {
+        header_plain,
+        header_html,
+        html,
+        inline,
+        cite,
+    })
+}
+
+/// Fertiges HTML für Antwort/Weiterleitung: eigener Teil (bereits HTML) + Original.
+/// Gibt (HTML-Dokument, alle Bilder) zurück.
+pub fn html_with_quote(user_html: &str, user_inline: Vec<crate::html::Inline>, q: &Quote) -> (String, Vec<crate::html::Inline>) {
+    let mut inline = user_inline;
+    for i in &q.inline {
+        if !inline.iter().any(|u| u.cid == i.cid) {
+            inline.push(i.clone());
+        }
+    }
+    (crate::html::wrap_document(&format!("{user_html}{}", q.block())), inline)
+}
+
+/// Eigener Text vor dem Zitat (für die Schnellantwort und Tests).
+pub fn split_at_quote<'a>(body: &'a str, q: &Quote) -> Option<(&'a str, &'a str)> {
+    body.find(&q.header_plain).map(|i| (&body[..i], &body[i..]))
+}
+
 /// Eine zu sendende Nachricht.
 #[derive(Clone, Debug, Default)]
 pub struct Draft {
@@ -110,6 +189,8 @@ pub struct Draft {
     pub html: Option<String>,
     /// Bilder im Text
     pub inline: Vec<crate::html::Inline>,
+    /// Original als HTML (Antwort/Weiterleitung)
+    pub quote: Option<Quote>,
 }
 
 pub enum Cmd {
@@ -1288,11 +1369,20 @@ pub fn reply_draft(m: &Full, own: &str, all: bool, when: &str) -> Draft {
     } else {
         format!("{} <{}>", m.references, m.message_id).trim().to_string()
     };
+    let header_plain = format!("Am {when} schrieb {}:", m.from_name);
+    let header_html = format!(
+        "Am {} schrieb {} &lt;{}&gt;:",
+        crate::html::escape(when),
+        crate::html::escape(&m.from_name),
+        crate::html::escape(&m.from_addr)
+    );
+    let q = quote_from(m, header_plain.clone(), header_html, true);
     Draft {
         to,
         cc,
         subject: format!("Re: {}", strip_prefixes(&m.subject)),
-        body: format!("\n\nAm {when} schrieb {}:\n{}\n", m.from_name, quote(&m.text)),
+        body: format!("\n\n{header_plain}\n{}\n", quote(&m.text)),
+        quote: q,
         in_reply_to: if m.message_id.is_empty() {
             String::new()
         } else {
@@ -1307,17 +1397,36 @@ pub fn reply_draft(m: &Full, own: &str, all: bool, when: &str) -> Draft {
 }
 
 pub fn forward_draft(m: &Full, when: &str) -> Draft {
+    let header_plain = "---------- Weitergeleitete Nachricht ----------".to_string();
+    let e = crate::html::escape;
+    let header_html = format!(
+        "<b>---------- Weitergeleitete Nachricht ----------</b><br>Von: {} &lt;{}&gt;<br>Datum: {}<br>Betreff: {}<br>An: {}",
+        e(&m.from_name),
+        e(&m.from_addr),
+        e(when),
+        e(&m.subject),
+        e(&m.to.join(", "))
+    );
+    let q = quote_from(m, header_plain.clone(), header_html, false);
+    // Bilder, die schon im Original-HTML stehen, nicht zusätzlich als Anhang schicken
+    let attachments = m
+        .attachments
+        .iter()
+        .filter(|a| !q.as_ref().is_some_and(|q| q.inline.iter().any(|i| i.data == a.data)))
+        .cloned()
+        .collect();
     Draft {
         subject: format!("Fwd: {}", strip_prefixes(&m.subject)),
         body: format!(
-            "\n\n---------- Weitergeleitete Nachricht ----------\nVon: {} <{}>\nDatum: {when}\nBetreff: {}\nAn: {}\n\n{}\n",
+            "\n\n{header_plain}\nVon: {} <{}>\nDatum: {when}\nBetreff: {}\nAn: {}\n\n{}\n",
             m.from_name,
             m.from_addr,
             m.subject,
             m.to.join(", "),
             m.text
         ),
-        attachments: m.attachments.clone(),
+        attachments,
+        quote: q,
         ..Default::default()
     }
 }
@@ -1673,6 +1782,47 @@ pub fn selftest_imap(spec: &str) -> Result<String, String> {
             &mut log,
         )?;
 
+        // --- Antwort auf die gestaltete Mail: Original als HTML mit Bild mitsenden
+        let mut rd = reply_draft(&got, "niemand@localhost", false, "heute");
+        let q = rd.quote.clone().ok_or("FEHLER: kein HTML-Zitat erzeugt")?;
+        rd.body = with_signature("Danke für das Bild!", &rd.body, &acc.signature);
+        let (user, _) = split_at_quote(&rd.body, &q).ok_or("FEHLER: Zitat-Kopf fehlt")?;
+        let (doc, inline) = html_with_quote(&crate::html::text_to_html(user), vec![], &q);
+        rd.html = Some(doc);
+        rd.inline = inline;
+        send(&acc, pw, &rd).map_err(|e| format!("FEHLER: HTML-Antwort senden – {e}"))?;
+        let back = wait_for(&mut w, &rx, &format!("Re: {i_subject}"))?;
+        let bdoc = crate::html::prepare(back.html.as_deref().unwrap_or(""), &back.inline, &back.image_attachments(), false);
+        check(
+            bdoc.contains("Danke für das Bild!")
+                && bdoc.contains("blockquote")
+                && bdoc.contains("Oben")
+                && bdoc.contains(&crate::html::base64(&img)),
+            "Antwort enthält das Original als HTML mit Bild",
+            &mut log,
+        )?;
+        let fd = forward_draft(&got, "heute");
+        let fq = fd.quote.clone().ok_or("FEHLER: kein HTML beim Weiterleiten")?;
+        let (fdoc, finline) = html_with_quote(&crate::html::text_to_html("Schau mal:"), vec![], &fq);
+        send(
+            &acc,
+            pw,
+            &Draft {
+                to: acc.email.clone(),
+                html: Some(fdoc),
+                inline: finline,
+                ..fd
+            },
+        )
+        .map_err(|e| format!("FEHLER: HTML-Weiterleitung – {e}"))?;
+        let fw = wait_for(&mut w, &rx, &format!("Fwd: {i_subject}"))?;
+        let fwdoc = crate::html::prepare(fw.html.as_deref().unwrap_or(""), &fw.inline, &fw.image_attachments(), false);
+        check(
+            fwdoc.contains("Weitergeleitete Nachricht") && fwdoc.contains(&crate::html::base64(&img)),
+            "Weiterleitung enthält das Original als HTML mit Bild",
+            &mut log,
+        )?;
+
         // --- Antworten: auf eine Mail eines Absenders mit Komma/Klammern im Namen
         let tricky = Account {
             name: "Müller, Jürgen (Studio) Dr.".into(),
@@ -1879,6 +2029,57 @@ mod tests {
         // das Bild im Text erscheint nicht zusätzlich als Bild-Anhang, das echte Dokument bleibt Anhang
         assert!(f.image_attachments().is_empty());
         assert!(f.attachments.iter().any(|a| a.name == "doc.txt"));
+    }
+
+    #[test]
+    fn reply_and_forward_keep_html() {
+        use lettre::message::{header::ContentType, Attachment as LAtt, MultiPart, SinglePart};
+        let png = vec![0x89, b'P', b'N', b'G', 4, 4];
+        let orig = lettre::Message::builder()
+            .from("Studio <news@x.example>".parse().unwrap())
+            .to("ich@example.org".parse().unwrap())
+            .subject("Newsletter")
+            .message_id(Some("<n1@x.example>".into()))
+            .multipart(
+                MultiPart::alternative()
+                    .singlepart(SinglePart::plain("Text".to_string()))
+                    .multipart(
+                        MultiPart::related()
+                            .singlepart(SinglePart::html(
+                                "<h1 style=\"color:#f60\">Gestaltet</h1><img src=\"cid:logo\"><script>alert(1)</script>".to_string(),
+                            ))
+                            .singlepart(LAtt::new_inline("logo".into()).body(png.clone(), ContentType::parse("image/png").unwrap())),
+                    ),
+            )
+            .unwrap();
+        let f = parse_full(1, &orig.formatted());
+        let acc = Account {
+            email: "ich@example.org".into(),
+            ..Default::default()
+        };
+        for (d, cite) in [
+            (reply_draft(&f, "ich@example.org", false, "heute"), true),
+            (forward_draft(&f, "heute"), false),
+        ] {
+            let q = d.quote.clone().expect("Zitat als HTML");
+            assert_eq!(q.cite, cite);
+            let (user, _) = split_at_quote(&d.body, &q).expect("Kopfzeile im Text");
+            assert!(user.trim().is_empty());
+            let (html, inline) = html_with_quote(&crate::html::text_to_html("Meine Antwort"), vec![], &q);
+            let mut sd = d.clone();
+            sd.to = "a@example.org".into();
+            sd.html = Some(html);
+            sd.inline = inline;
+            let got = parse_full(2, &build_message(&acc, &sd).unwrap().formatted());
+            let h = got.html.expect("HTML gesendet");
+            assert!(h.contains("Meine Antwort") && h.contains("Gestaltet") && h.contains("color:#f60"));
+            assert!(!h.to_ascii_lowercase().contains("<script"), "Skript entschärft");
+            let doc = crate::html::prepare(&h, &got.inline, &got.image_attachments(), false);
+            assert!(doc.contains(&crate::html::base64(&png)), "Originalbild mitgeschickt");
+            assert!(got.image_attachments().is_empty(), "Bild nicht doppelt als Anhang");
+        }
+        // reine Textmail: kein HTML-Zitat
+        assert!(reply_draft(&parse_full(3, RAW), "x@y", false, "heute").quote.is_none());
     }
 
     #[test]

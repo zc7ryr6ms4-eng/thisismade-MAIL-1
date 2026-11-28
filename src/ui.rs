@@ -1725,6 +1725,14 @@ impl App {
             .map(|a| a.signature.clone())
             .unwrap_or_default();
         d.body = mail::with_signature(text.trim(), &d.body, &sig);
+        // gestaltetes Original als HTML mitschicken
+        if let Some(q) = d.quote.clone() {
+            if let Some((user, _)) = mail::split_at_quote(&d.body, &q) {
+                let (doc, inline) = mail::html_with_quote(&crate::html::text_to_html(user.trim_end()), vec![], &q);
+                d.html = Some(doc);
+                d.inline = inline;
+            }
+        }
         if self.demo {
             self.quick.set_text("");
             self.flash("Demo-Modus: nicht gesendet");

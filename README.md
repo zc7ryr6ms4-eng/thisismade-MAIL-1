@@ -26,7 +26,7 @@ Ohne Konto ausprobieren: `thisismade-mail-1 --demo`
 
 - Mehrere IMAP-Konten, Serverdaten bekannter Anbieter werden automatisch eingetragen (Gmail, GMX, WEB.DE, Posteo, mailbox.org, iCloud, Telekom, Yahoo, Fastmail …)
 - Drei Spalten wie Apple Mail: Postfächer · Nachrichtenliste mit Vorschau · Leseansicht
-- Antworten, Allen antworten, Weiterleiten, Schnellantwort direkt unter der Nachricht
+- Antworten, Allen antworten, Weiterleiten, Schnellantwort direkt unter der Nachricht – gestaltete Originale gehen als HTML mit allen Bildern mit
 - **HTML-Mails mit Bildern** wie vom Absender gestaltet (WebKitGTK, ohne JavaScript); eingebettete Bilder und Bild-Anhänge werden direkt angezeigt. Externe Bilder aus dem Netz (oft Tracking-Pixel) erst nach Klick auf „laden“ bzw. „immer laden“. macOS: Bilder direkt, gestaltete Fassung per „im browser“
 - **Bilder im Text versenden:** Knopf „bild“ oder Bild in den Text ziehen – wird als HTML mit eingebetteten Bildern verschickt
 - Anhänge senden und speichern, Links öffnen im Browser

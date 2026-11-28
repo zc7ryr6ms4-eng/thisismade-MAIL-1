@@ -92,43 +92,59 @@ fn insert_image(tv: &gtk::TextView, images: &Rc<RefCell<Vec<EditorImage>>>, name
 }
 
 /// Liest den Editor aus: reiner Text (Bilder als „[Bild: name]“) und – falls Bilder
-/// im Text stehen – eine HTML-Fassung mit cid-Verweisen und die benutzten Bilder.
-fn collect_body(buf: &gtk::TextBuffer, images: &[EditorImage]) -> (String, Option<String>, Vec<crate::html::Inline>) {
+/// im Text stehen oder ein HTML-Original zitiert wird – ein HTML-Dokument mit
+/// cid-Verweisen und den zugehörigen Bildern. Beim Zitat wird nur der eigene Teil
+/// (bis zur Kopfzeile „Am … schrieb“) aus dem Editor übernommen, darunter folgt das
+/// Original in seiner Gestaltung.
+fn collect_body(
+    buf: &gtk::TextBuffer,
+    images: &[EditorImage],
+    quote: Option<&mail::Quote>,
+) -> (String, Option<String>, Vec<crate::html::Inline>) {
+    // Position der Zitat-Kopfzeile in Zeichen (Bilder zählen als ein Zeichen)
+    let slice = buf.slice(&buf.start_iter(), &buf.end_iter(), true).to_string();
+    let quote_at = quote.and_then(|q| slice.find(&q.header_plain).map(|b| slice[..b].chars().count() as i32));
     let mut plain = String::new();
     let mut html = String::new();
     let mut chunk = String::new();
     let mut used: Vec<crate::html::Inline> = vec![];
     let mut it = buf.start_iter();
     while !it.is_end() {
+        let in_user_part = quote_at.map(|q| it.offset() < q).unwrap_or(true);
         if let Some(p) = it.paintable() {
             if let Some(img) = images.iter().find(|e| e.preview == p) {
                 plain.push_str(&format!("[Bild: {}]", img.name));
-                html.push_str(&crate::html::text_to_html(&chunk));
-                chunk.clear();
-                html.push_str(&format!(
-                    "<div><img src=\"cid:{}\" alt=\"{}\" style=\"max-width:100%;height:auto\"></div>",
-                    img.inline.cid,
-                    crate::html::escape(&img.name)
-                ));
-                if !used.iter().any(|u| u.cid == img.inline.cid) {
-                    used.push(img.inline.clone());
+                if in_user_part {
+                    html.push_str(&crate::html::text_to_html(&chunk));
+                    chunk.clear();
+                    html.push_str(&format!(
+                        "<div><img src=\"cid:{}\" alt=\"{}\" style=\"max-width:100%;height:auto\"></div>",
+                        img.inline.cid,
+                        crate::html::escape(&img.name)
+                    ));
+                    if !used.iter().any(|u| u.cid == img.inline.cid) {
+                        used.push(img.inline.clone());
+                    }
                 }
             }
         } else {
             let c = it.char();
             plain.push(c);
-            chunk.push(c);
+            if in_user_part {
+                chunk.push(c);
+            }
         }
         it.forward_char();
+    }
+    html.push_str(&crate::html::text_to_html(&chunk));
+    if let (Some(q), Some(_)) = (quote, quote_at) {
+        let (doc, inline) = mail::html_with_quote(&html, used, q);
+        return (plain, Some(doc), inline);
     }
     if used.is_empty() {
         return (plain, None, used);
     }
-    html.push_str(&crate::html::text_to_html(&chunk));
-    let html = format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body style=\"font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;font-size:14px;line-height:1.5\">{html}</body></html>"
-    );
-    (plain, Some(html), used)
+    (plain, Some(crate::html::wrap_document(&html)), used)
 }
 
 fn field(grid: &gtk::Grid, row: i32, text: &str, value: &str) -> gtk::Entry {
@@ -460,9 +476,10 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
         let answers_target = d.answers.clone();
         let acc_orig = acc;
         let references = d.references.clone();
+        let quote = d.quote.clone();
         send_btn.connect_clicked(move |btn| {
             let buf = tv.buffer();
-            let (plain, html, inline) = collect_body(&buf, &images.borrow());
+            let (plain, html, inline) = collect_body(&buf, &images.borrow(), quote.as_ref());
             let draft = Draft {
                 to: to.text().to_string(),
                 cc: cc.text().to_string(),
@@ -470,6 +487,7 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
                 body: plain,
                 html,
                 inline,
+                quote: quote.clone(),
                 in_reply_to: in_reply_to.clone(),
                 references: references.clone(),
                 attachments: atts.borrow().clone(),

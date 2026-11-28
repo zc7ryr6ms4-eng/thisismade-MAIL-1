@@ -1,4 +1,10 @@
-## thisismade MAIL-1 1.3.0
+## thisismade MAIL-1 1.4.0
+
+**Neu in 1.4.0**
+- Antworten und Weiterleiten schicken die Original-Mail als HTML mit – mit Layout und allen Bildern (wie Apple Mail). Antworten zitieren eingerückt, Weiterleitungen vollständig.
+- Skripte, Frames, Formulare und automatische Weiterleitungen aus dem Original werden dabei entfernt.
+
+## Version 1.3.0
 
 **Neu in 1.3.0**
 - Bilder direkt im Text versenden: Knopf „bild“ im Verfassen-Fenster oder Bild in den Text ziehen

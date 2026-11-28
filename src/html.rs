@@ -162,6 +162,11 @@ pub fn neutralize(html: &str, allow_remote: bool) -> String {
     if !allow_remote {
         tags.push("<link");
     }
+    neutralize_tags(html, &tags)
+}
+
+/// Ersetzt die genannten Start-Tags (Groß/Klein egal) durch wirkungslose <x-…>-Tags.
+pub fn neutralize_tags(html: &str, tags: &[&str]) -> String {
     let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len() + 64);
     let mut i = 0;
@@ -180,6 +185,25 @@ pub fn neutralize(html: &str, allow_remote: bool) -> String {
         }
     }
     out
+}
+
+/// Original-HTML zum Mitsenden (Antwort/Weiterleitung): Skripte, Frames, Objekte,
+/// Formulare und Steuer-Tags (meta/base) werden entschärft; Stylesheet-Links bleiben.
+pub fn sanitize_for_resend(html: &str) -> String {
+    neutralize_tags(
+        html,
+        &[
+            "<script", "<iframe", "<frame", "<object", "<embed", "<form", "<meta", "<base", "<applet",
+        ],
+    )
+}
+
+/// Vollständiges HTML-Dokument für den Versand.
+pub fn wrap_document(body: &str) -> String {
+    format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head>\
+         <body style=\"font-family:-apple-system,'Helvetica Neue',Arial,sans-serif;font-size:14px;line-height:1.5\">{body}</body></html>"
+    )
 }
 
 /// Fertiges Dokument für die Anzeige. `extra_images`: Bild-Anhänge, die im HTML
