@@ -10,7 +10,6 @@ use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::mpsc;
 use std::time::Duration;
 
 pub const APP_ID: &str = "io.github.thisismade.mail1";
@@ -27,7 +26,9 @@ pub enum Filter {
 #[derive(Default)]
 pub struct State {
     pub cfg: Config,
-    pub workers: Vec<Option<mpsc::Sender<Cmd>>>,
+    pub workers: Vec<Option<mail::WorkerHandle>>,
+    /// UIDVALIDITY je (Konto, Ordner) – ändert sie sich, ist der Zwischenspeicher ungültig.
+    pub validity: HashMap<(usize, String), u32>,
     pub folders: Vec<Vec<Folder>>,
     pub online: Vec<bool>,
     pub busy: Vec<bool>,
@@ -45,7 +46,9 @@ pub struct State {
 pub struct App {
     pub gapp: gtk::Application,
     pub win: gtk::ApplicationWindow,
-    pub tx: async_channel::Sender<Ev>,
+    pub tx: async_channel::Sender<mail::Tagged>,
+    /// Generation der laufenden IMAP-Threads; Ereignisse älterer Threads werden verworfen.
+    pub gen: Cell<u64>,
     pub st: RefCell<State>,
     pub demo: bool,
     building: Cell<bool>,
@@ -266,7 +269,7 @@ fn folder_icon(role: Role) -> &'static str {
 
 impl App {
     pub fn new(gapp: &gtk::Application, demo: bool) -> Rc<App> {
-        let (tx, rx) = async_channel::unbounded::<Ev>();
+        let (tx, rx) = async_channel::unbounded::<mail::Tagged>();
 
         let win = gtk::ApplicationWindow::builder()
             .application(gapp)
@@ -565,6 +568,7 @@ impl App {
             st: RefCell::new(State::default()),
             demo,
             building: Cell::new(false),
+            gen: Cell::new(0),
             disp,
             display,
             sidebar,
@@ -695,8 +699,10 @@ impl App {
         // Ereignisse aus den IMAP-Threads
         let a = app.clone();
         glib::spawn_future_local(async move {
-            while let Ok(ev) = rx.recv().await {
-                a.on_event(ev);
+            while let Ok((gen, ev)) = rx.recv().await {
+                if gen == a.gen.get() {
+                    a.on_event(ev);
+                }
             }
         });
         // Lauflicht im Display während des Abrufs
@@ -750,8 +756,9 @@ impl App {
         {
             let mut st = self.st.borrow_mut();
             for w in st.workers.drain(..).flatten() {
-                let _ = w.send(Cmd::Quit);
+                w.stop();
             }
+            st.validity.clear();
             let n = st.cfg.accounts.len();
             st.folders = vec![vec![]; n];
             st.online = vec![false; n];
@@ -761,13 +768,15 @@ impl App {
             st.bodies.clear();
             st.sel = None;
         }
+        self.gen.set(self.gen.get() + 1);
+        let gen = self.gen.get();
         let accounts = self.st.borrow().cfg.accounts.clone();
         let mut workers = vec![];
         for (i, acc) in accounts.iter().enumerate() {
             match config::get_password(acc) {
                 Some(pw) => {
-                    let w = mail::spawn(i, acc.clone(), pw, self.tx.clone());
-                    let _ = w.send(Cmd::Sync);
+                    let w = mail::spawn(i, gen, acc.clone(), pw, self.tx.clone());
+                    w.send(Cmd::Sync);
                     workers.push(Some(w));
                 }
                 None => {
@@ -785,7 +794,7 @@ impl App {
 
     pub fn send_cmd(&self, acc: usize, cmd: Cmd) {
         if let Some(Some(w)) = self.st.borrow().workers.get(acc) {
-            let _ = w.send(cmd);
+            w.send(cmd);
         }
     }
 
@@ -853,7 +862,16 @@ impl App {
                 }
                 self.update_display();
             }
-            Ev::List(i, folder, items) => {
+            Ev::List(i, folder, items, validity) => {
+                // Ordner wurde auf dem Server neu angelegt → alte Inhalte verwerfen
+                if let Some(v) = validity {
+                    let mut st = self.st.borrow_mut();
+                    let key = (i, folder.clone());
+                    if st.validity.get(&key).is_some_and(|old| *old != v) {
+                        st.bodies.retain(|(a, f, _), _| !(*a == i && *f == folder));
+                    }
+                    st.validity.insert(key, v);
+                }
                 let is_cur = self.st.borrow().cur.as_ref() == Some(&(i, folder.clone()));
                 if !is_cur {
                     return;
@@ -1512,8 +1530,9 @@ impl App {
     }
 
     fn reply(self: &Rc<Self>, all: bool) {
-        let Some((acc, _, full)) = self.selected_full() else { return };
-        let d = mail::reply_draft(&full, &self.own_address(acc), all, &long_date(full.date));
+        let Some((acc, folder, full)) = self.selected_full() else { return };
+        let mut d = mail::reply_draft(&full, &self.own_address(acc), all, &long_date(full.date));
+        d.answers = Some((folder, full.uid));
         crate::compose::open(self, acc, d, if all { "Allen antworten" } else { "Antworten" });
     }
 
@@ -1528,8 +1547,9 @@ impl App {
         if text.trim().is_empty() {
             return;
         }
-        let Some((acc, _, full)) = self.selected_full() else { return };
+        let Some((acc, folder, full)) = self.selected_full() else { return };
         let mut d = mail::reply_draft(&full, &self.own_address(acc), false, &long_date(full.date));
+        d.answers = Some((folder, full.uid));
         let sig = self
             .st
             .borrow()
@@ -1550,6 +1570,7 @@ impl App {
         let Some(pw) = config::get_password(&account) else { return };
         self.quick.set_sensitive(false);
         self.quick_hint.set_text("WIRD GESENDET …");
+        let answers = d.answers.clone();
         let (stx, srx) = async_channel::bounded(1);
         std::thread::spawn(move || {
             let _ = stx.send_blocking(mail::send(&account, &pw, &d));
@@ -1562,7 +1583,7 @@ impl App {
                     Ok(raw) => {
                         a.quick.set_text("");
                         a.quick_hint.set_text("GESENDET");
-                        a.after_sent(acc, raw, true);
+                        a.after_sent(acc, raw, answers.clone());
                     }
                     Err(e) => {
                         a.quick_hint.set_text("FEHLER BEIM SENDEN");
@@ -1574,17 +1595,18 @@ impl App {
     }
 
     /// Nach dem Senden: in „Gesendet“ ablegen, ggf. Original als beantwortet markieren.
-    pub fn after_sent(self: &Rc<Self>, acc: usize, raw: Vec<u8>, answered: bool) {
+    /// Markiert genau die Nachricht, auf die geantwortet wurde – nicht die, die
+    /// gerade ausgewählt ist (die kann sich während des Sendens geändert haben).
+    pub fn after_sent(self: &Rc<Self>, acc: usize, raw: Vec<u8>, answers: Option<(String, u32)>) {
         self.send_cmd(acc, Cmd::StoreSent(raw));
-        if answered {
-            if let Some((a, f, s)) = self.selected_summary() {
-                if a == acc {
-                    self.send_cmd(acc, Cmd::Flag(f, s.uid, "\\Answered", true));
-                    if let Some(m) = self.st.borrow_mut().msgs.iter_mut().find(|m| m.uid == s.uid) {
-                        m.answered = true;
-                    }
-                    self.rebuild_list();
+        if let Some((folder, uid)) = answers {
+            self.send_cmd(acc, Cmd::Flag(folder.clone(), uid, "\\Answered", true));
+            let is_cur = self.st.borrow().cur.as_ref() == Some(&(acc, folder));
+            if is_cur {
+                if let Some(m) = self.st.borrow_mut().msgs.iter_mut().find(|m| m.uid == uid) {
+                    m.answered = true;
                 }
+                self.rebuild_list();
             }
         }
         self.flash("Nachricht gesendet");
@@ -1642,8 +1664,33 @@ impl App {
 
     fn delete_current(self: &Rc<Self>) {
         let Some((acc, folder, s)) = self.selected_summary() else { return };
+        // Im Papierkorb wird endgültig gelöscht → vorher fragen
+        if self.current_folder().map(|f| f.role) == Some(Role::Trash) {
+            let dlg = gtk::AlertDialog::builder()
+                .modal(true)
+                .message("Endgültig löschen?")
+                .detail(format!(
+                    "„{}“ wird aus dem Papierkorb entfernt und kann nicht wiederhergestellt werden.",
+                    s.subject
+                ))
+                .buttons(["Abbrechen", "Endgültig löschen"])
+                .cancel_button(0)
+                .default_button(0)
+                .build();
+            let a = self.clone();
+            dlg.choose(Some(&self.win), None::<&gio::Cancellable>, move |res| {
+                if matches!(res, Ok(1)) && a.selected_summary().map(|x| x.2.uid) == Some(s.uid) {
+                    a.delete_now(acc, folder, s.uid);
+                }
+            });
+            return;
+        }
+        self.delete_now(acc, folder, s.uid);
+    }
+
+    fn delete_now(self: &Rc<Self>, acc: usize, folder: String, uid: u32) {
         if !self.demo {
-            self.send_cmd(acc, Cmd::Delete(folder, s.uid));
+            self.send_cmd(acc, Cmd::Delete(folder, uid));
             self.send_cmd(acc, Cmd::Sync);
         }
         self.remove_selected_locally();
@@ -1762,7 +1809,7 @@ impl App {
     pub fn shutdown(&self) {
         let mut st = self.st.borrow_mut();
         for w in st.workers.drain(..).flatten() {
-            let _ = w.send(Cmd::Quit);
+            w.stop();
         }
     }
 

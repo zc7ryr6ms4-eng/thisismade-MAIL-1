@@ -87,6 +87,8 @@ pub struct Draft {
     pub in_reply_to: String,
     pub references: String,
     pub attachments: Vec<Attachment>,
+    /// Nachricht, auf die geantwortet wird (Ordner, UID) – wird nach dem Senden als beantwortet markiert.
+    pub answers: Option<(String, u32)>,
 }
 
 pub enum Cmd {
@@ -107,11 +109,17 @@ pub enum Cmd {
     Quit,
 }
 
+/// Ereignis mit der Generation des Threads, der es geschickt hat. Nach einem
+/// Neustart der Konten verwirft die Oberfläche Ereignisse alter Threads – so
+/// können Daten eines gelöschten Kontos nie bei einem anderen landen.
+pub type Tagged = (u64, Ev);
+
 pub enum Ev {
     Busy(usize, bool),
     Online(usize, bool),
     Folders(usize, Vec<Folder>),
-    List(usize, String, Vec<Summary>),
+    /// Konto, Ordner, Nachrichten, UIDVALIDITY
+    List(usize, String, Vec<Summary>, Option<u32>),
     Bodies(usize, String, Vec<Full>),
     Body(usize, String, Full),
     NewMail(usize, u32, String, String),
@@ -334,7 +342,12 @@ struct E {
 
 impl From<imap::Error> for E {
     fn from(e: imap::Error) -> Self {
-        let lost = matches!(e, imap::Error::Io(_) | imap::Error::ConnectionLost | imap::Error::Bye(_));
+        // Nur echte Server-Antworten (NO/BAD) lassen die Verbindung intakt; nach allem
+        // anderen (Ein-/Ausgabe, TLS, Parserfehler …) ist der Datenstrom nicht mehr sicher.
+        let lost = !matches!(
+            e,
+            imap::Error::No(_) | imap::Error::Bad(_) | imap::Error::Validate(_) | imap::Error::Append
+        );
         E { msg: e.to_string(), lost }
     }
 }
@@ -400,6 +413,56 @@ fn tls_connector(insecure: bool) -> Result<native_tls::TlsConnector, String> {
         .map_err(|e| format!("TLS nicht verfügbar – {e}"))
 }
 
+/// Unverschlüsselter Teil von STARTTLS (RFC 3501 6.2.1): Begrüßung lesen,
+/// CAPABILITY prüfen, STARTTLS anfordern. Danach darf der Server nichts mehr
+/// unverschlüsselt geschickt haben (Schutz gegen eingeschleuste Antworten).
+fn starttls_handshake(tcp: TcpStream, host: &str, port: u16) -> Result<TcpStream, String> {
+    use std::io::{BufRead, BufReader, Write};
+    let not_imap = |e: std::io::Error| format!("{host}:{port} antwortet nicht wie ein IMAP-Server – {e}");
+    let mut reader = BufReader::new(tcp);
+    let mut greeting = String::new();
+    reader.read_line(&mut greeting).map_err(not_imap)?;
+    if !greeting.starts_with("* OK") {
+        return Err(format!("{host}:{port} antwortet nicht wie ein IMAP-Server ({})", greeting.trim()));
+    }
+    let send = |reader: &mut BufReader<TcpStream>, tag: &str, cmd: &str| -> Result<Vec<String>, String> {
+        reader
+            .get_mut()
+            .write_all(format!("{tag} {cmd}\r\n").as_bytes())
+            .map_err(not_imap)?;
+        let mut lines = vec![];
+        loop {
+            let mut l = String::new();
+            if reader.read_line(&mut l).map_err(not_imap)? == 0 {
+                return Err(format!("{host}:{port} hat die Verbindung beendet"));
+            }
+            if let Some(rest) = l.strip_prefix(&format!("{tag} ")) {
+                if rest.to_ascii_uppercase().starts_with("OK") {
+                    return Ok(lines);
+                }
+                return Err(format!("{cmd} abgelehnt: {}", rest.trim()));
+            }
+            lines.push(l);
+            if lines.len() > 1000 {
+                return Err(format!("{host}:{port}: unerwartete Antwort auf {cmd}"));
+            }
+        }
+    };
+    let caps = send(&mut reader, "m1", "CAPABILITY")?.join(" ").to_ascii_uppercase();
+    if !caps.split_whitespace().any(|c| c == "STARTTLS") {
+        return Err(format!(
+            "{host}:{port} bietet kein STARTTLS an – unverschlüsselt wird nicht verbunden."
+        ));
+    }
+    send(&mut reader, "m2", "STARTTLS")?;
+    if !reader.buffer().is_empty() {
+        return Err(format!(
+            "{host}:{port}: unerwartete Daten vor der Verschlüsselung – Verbindung abgebrochen."
+        ));
+    }
+    Ok(reader.into_inner())
+}
+
 /// Baut eine verschlüsselte IMAP-Verbindung auf. Es gibt keinen unverschlüsselten
 /// Weg: Bietet ein Server bei STARTTLS dieses nicht an, wird abgebrochen.
 pub fn open_client(acc: &Account) -> Result<imap::Client<imap::Connection>, String> {
@@ -409,20 +472,7 @@ pub fn open_client(acc: &Account) -> Result<imap::Client<imap::Connection>, Stri
     let tls = tls_connector(acc.insecure)?;
     let tls_err = |e: native_tls::HandshakeError<TcpStream>| format!("TLS-Verbindung zu {host}:{port} fehlgeschlagen – {e}");
     if acc.imap_starttls() {
-        let mut plain = imap::Client::new(tcp);
-        plain
-            .read_greeting()
-            .map_err(|e| format!("{host}:{port} antwortet nicht wie ein IMAP-Server – {e}"))?;
-        let caps = plain.capabilities().map_err(|e| e.to_string())?;
-        if !caps.has_str("STARTTLS") {
-            return Err(format!(
-                "{host}:{port} bietet kein STARTTLS an – unverschlüsselt wird nicht verbunden."
-            ));
-        }
-        plain
-            .run_command_and_check_ok("STARTTLS")
-            .map_err(|e| format!("STARTTLS abgelehnt – {e}"))?;
-        let tcp = plain.into_inner().map_err(|e| e.to_string())?;
+        let tcp = starttls_handshake(tcp, host, port)?;
         let stream = tls.connect(host, tcp).map_err(tls_err)?;
         let mut client = imap::Client::new(Box::new(stream) as imap::Connection);
         client.greeting_read = true; // nach STARTTLS folgt keine neue Begrüßung
@@ -465,9 +515,10 @@ pub fn connect(acc: &Account, pw: &str) -> Result<Session, String> {
 
 pub struct Worker {
     idx: usize,
+    gen: u64,
     acc: Account,
     pw: String,
-    tx: async_channel::Sender<Ev>,
+    tx: async_channel::Sender<Tagged>,
     session: Option<Session>,
     selected: Option<String>,
     folders: Vec<Folder>,
@@ -476,9 +527,10 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn new(idx: usize, acc: Account, pw: String, tx: async_channel::Sender<Ev>) -> Self {
+    pub fn new(idx: usize, gen: u64, acc: Account, pw: String, tx: async_channel::Sender<Tagged>) -> Self {
         Worker {
             idx,
+            gen,
             acc,
             pw,
             tx,
@@ -491,7 +543,7 @@ impl Worker {
     }
 
     fn send(&self, ev: Ev) {
-        let _ = self.tx.send_blocking(ev);
+        let _ = self.tx.send_blocking((self.gen, ev));
     }
 
     fn sess(&mut self) -> Result<&mut Session, E> {
@@ -505,11 +557,14 @@ impl Worker {
         Ok(self.session.as_mut().expect("Sitzung"))
     }
 
-    fn select(&mut self, folder: &str) -> Result<u32, E> {
+    /// SELECT; liefert (Anzahl, UIDVALIDITY). Schlägt SELECT fehl, ist laut RFC 3501
+    /// kein Ordner mehr ausgewählt – das wird hier ebenso vermerkt.
+    fn select(&mut self, folder: &str) -> Result<(u32, Option<u32>), E> {
+        self.selected = None;
         let sess = self.sess()?;
         let mb = sess.select(folder)?;
         self.selected = Some(folder.to_string());
-        Ok(mb.exists)
+        Ok((mb.exists, mb.uid_validity))
     }
 
     fn ensure_selected(&mut self, folder: &str) -> Result<(), E> {
@@ -531,13 +586,23 @@ impl Worker {
     }
 
     pub fn exec(&mut self, cmd: &Cmd) -> Result<(), String> {
+        // Nur Befehle, die man gefahrlos wiederholen kann, werden nach einem
+        // Verbindungsabbruch automatisch erneut ausgeführt. Ablegen/Verschieben/Löschen
+        // könnten auf dem Server schon geklappt haben → keine Doppelungen riskieren.
+        let retry = matches!(cmd, Cmd::Sync | Cmd::Open(_) | Cmd::Body(..) | Cmd::Flag(..));
         match self.exec_once(cmd) {
             Ok(()) => Ok(()),
             Err(e) if e.lost => {
                 self.session = None;
+                self.selected = None;
+                if !retry {
+                    self.send(Ev::Online(self.idx, false));
+                    return Err(format!("{} (Verbindung unterbrochen – bitte Ordner prüfen)", e.msg));
+                }
                 self.exec_once(cmd).map_err(|e| {
                     if e.lost {
                         self.session = None;
+                        self.selected = None;
                         self.send(Ev::Online(self.idx, false));
                     }
                     e.msg
@@ -579,10 +644,13 @@ impl Worker {
                 self.move_to(f, *uid, &dest)
             }
             Cmd::Delete(f, uid) => {
-                let trash = self.folders.iter().find(|x| x.role == Role::Trash).map(|x| x.name.clone());
-                match trash {
-                    Some(t) if &t != f => self.move_to(f, *uid, &t),
-                    _ => self.expunge(f, *uid),
+                // immer erst in den Papierkorb (wird bei Bedarf angelegt);
+                // endgültig nur, wenn die Nachricht schon im Papierkorb liegt
+                let trash = self.folder_for(Role::Trash)?;
+                if &trash == f {
+                    self.expunge(f, *uid)
+                } else {
+                    self.move_to(f, *uid, &trash)
                 }
             }
             Cmd::StoreSent(raw) => {
@@ -636,10 +704,10 @@ impl Worker {
         } else {
             sess.uid_copy(uid.to_string(), dest)?;
             sess.uid_store(uid.to_string(), "+FLAGS.SILENT (\\Deleted)")?;
+            // Ohne UIDPLUS würde EXPUNGE auch fremde \Deleted-Nachrichten entfernen →
+            // dann nur markieren (MAIL-1 blendet markierte Nachrichten aus).
             if uidplus {
                 sess.uid_expunge(uid.to_string())?;
-            } else {
-                sess.expunge()?;
             }
         }
         Ok(())
@@ -652,8 +720,6 @@ impl Worker {
         sess.uid_store(uid.to_string(), "+FLAGS.SILENT (\\Deleted)")?;
         if uidplus {
             sess.uid_expunge(uid.to_string())?;
-        } else {
-            sess.expunge()?;
         }
         Ok(())
     }
@@ -711,19 +777,28 @@ impl Worker {
         let selected = self.selected.clone();
         for f in list.iter_mut() {
             let sess = self.sess()?;
-            if let Ok(st) = sess.status(&f.name, "(MESSAGES UNSEEN UIDNEXT)") {
-                f.total = st.exists;
-                f.unseen = st.unseen.unwrap_or(0);
-                if f.role == Role::Inbox {
-                    if let Some(next) = st.uid_next {
-                        let newest = next.saturating_sub(1);
-                        if let Some(last) = self.last_inbox_uid {
-                            if newest > last && Some(f.name.as_str()) != selected.as_deref() {
-                                self.send(Ev::NewMail(self.idx, newest - last, String::new(), String::new()));
-                            }
-                        }
-                        self.last_inbox_uid = Some(newest.max(self.last_inbox_uid.unwrap_or(0)));
+            let st = match sess.status(&f.name, "(MESSAGES UNSEEN UIDNEXT)") {
+                Ok(st) => st,
+                Err(e) => {
+                    let e = E::from(e);
+                    if e.lost {
+                        return Err(e); // Verbindung weg → nicht jeden Ordner einzeln abwarten
                     }
+                    continue; // Ordner lässt sich nicht abfragen → überspringen
+                }
+            };
+            f.total = st.exists;
+            f.unseen = st.unseen.unwrap_or(0);
+            // Ist der Eingang gerade geöffnet, meldet open() neue Nachrichten (mit Absender).
+            if f.role == Role::Inbox && Some(f.name.as_str()) != selected.as_deref() {
+                if let Some(next) = st.uid_next {
+                    let newest = next.saturating_sub(1);
+                    if let Some(last) = self.last_inbox_uid {
+                        if newest > last {
+                            self.send(Ev::NewMail(self.idx, newest - last, String::new(), String::new()));
+                        }
+                    }
+                    self.last_inbox_uid = Some(newest.max(self.last_inbox_uid.unwrap_or(0)));
                 }
             }
         }
@@ -733,9 +808,9 @@ impl Worker {
     }
 
     fn open(&mut self, folder: &str) -> Result<(), E> {
-        let exists = self.select(folder)?;
+        let (exists, validity) = self.select(folder)?;
         if exists == 0 {
-            self.send(Ev::List(self.idx, folder.to_string(), vec![]));
+            self.send(Ev::List(self.idx, folder.to_string(), vec![], validity));
             return Ok(());
         }
         let lo = exists.saturating_sub(LIST_LIMIT - 1).max(1);
@@ -746,6 +821,9 @@ impl Worker {
             for f in fetches.iter() {
                 let Some(uid) = f.uid else { continue };
                 let mut s = parse_summary(uid, f.header().unwrap_or(b""), f.size.unwrap_or(0));
+                if f.flags().iter().any(|fl| matches!(fl, imap::types::Flag::Deleted)) {
+                    continue; // zum Löschen markiert → nicht anzeigen
+                }
                 for fl in f.flags() {
                     match fl {
                         imap::types::Flag::Seen => s.seen = true,
@@ -782,7 +860,7 @@ impl Worker {
             .take(PREFETCH)
             .map(|s| s.uid)
             .collect();
-        self.send(Ev::List(self.idx, folder.to_string(), items));
+        self.send(Ev::List(self.idx, folder.to_string(), items, validity));
 
         if !pre.is_empty() {
             let set = pre.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
@@ -802,15 +880,34 @@ impl Worker {
     }
 }
 
+/// Griff auf einen IMAP-Thread: Befehle schicken, sofort stoppen.
+pub struct WorkerHandle {
+    tx: mpsc::Sender<Cmd>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl WorkerHandle {
+    pub fn send(&self, cmd: Cmd) {
+        let _ = self.tx.send(cmd);
+    }
+    /// Beendet den Thread: noch wartende Befehle werden übersprungen.
+    pub fn stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.tx.send(Cmd::Quit);
+    }
+}
+
 /// Startet den IMAP-Thread eines Kontos.
-pub fn spawn(idx: usize, acc: Account, pw: String, tx: async_channel::Sender<Ev>) -> mpsc::Sender<Cmd> {
+pub fn spawn(idx: usize, gen: u64, acc: Account, pw: String, tx: async_channel::Sender<Tagged>) -> WorkerHandle {
     let (ctx, crx) = mpsc::channel::<Cmd>();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop2 = stop.clone();
     std::thread::Builder::new()
         .name(format!("imap-{idx}"))
         .spawn(move || {
-            let mut w = Worker::new(idx, acc, pw, tx);
+            let mut w = Worker::new(idx, gen, acc, pw, tx);
             for cmd in crx {
-                if let Cmd::Quit = cmd {
+                if matches!(cmd, Cmd::Quit) || stop2.load(std::sync::atomic::Ordering::SeqCst) {
                     w.logout();
                     break;
                 }
@@ -827,7 +924,7 @@ pub fn spawn(idx: usize, acc: Account, pw: String, tx: async_channel::Sender<Ev>
             }
         })
         .expect("IMAP-Thread");
-    ctx
+    WorkerHandle { tx: ctx, stop }
 }
 
 // ------------------------------------------------------------------ SMTP
@@ -938,15 +1035,17 @@ pub fn clean_signature(sig: &str) -> String {
     lines.iter().map(|l| l.trim_end()).collect::<Vec<_>>().join("\n")
 }
 
-/// Text + Signatur (mit Standard-Trenner „-- “) + Rest (z. B. Zitat).
-/// Die Signatur steht damit immer über dem zitierten Text.
+/// Text + Signatur + Rest (z. B. Zitat). Bei neuen Nachrichten steht die Signatur
+/// mit dem Standard-Trenner „-- “ am Ende. Folgt noch ein Zitat (Antwort,
+/// Weiterleitung), steht sie darüber – dann ohne Trenner, denn laut RFC 3676 gilt
+/// alles nach „-- “ als Signatur und würde beim Empfänger samt Zitat ausgeblendet.
 pub fn with_signature(top: &str, rest: &str, sig: &str) -> String {
     let sig = clean_signature(sig);
     if sig.is_empty() {
         return format!("{top}{rest}");
     }
     let top = top.trim_end();
-    let block = format!("-- \n{sig}");
+    let block = if rest.trim().is_empty() { format!("-- \n{sig}") } else { sig };
     if top.is_empty() {
         format!("\n\n{block}{rest}")
     } else {
@@ -1037,9 +1136,9 @@ pub fn forward_draft(m: &Full, when: &str) -> Draft {
 
 // ------------------------------------------------------------------ Selbsttest (CI, echter Server)
 
-fn drain(rx: &async_channel::Receiver<Ev>) -> Vec<Ev> {
+fn drain(rx: &async_channel::Receiver<Tagged>) -> Vec<Ev> {
     let mut v = vec![];
-    while let Ok(ev) = rx.try_recv() {
+    while let Ok((_, ev)) = rx.try_recv() {
         v.push(ev);
     }
     v
@@ -1144,7 +1243,7 @@ pub fn selftest_imap(spec: &str) -> Result<String, String> {
     }
 
     let (tx, rx) = async_channel::unbounded();
-    let mut w = Worker::new(0, acc.clone(), pw.into(), tx);
+    let mut w = Worker::new(0, 1, acc.clone(), pw.into(), tx);
     let subject = "MAIL-1 Selbsttest Übermorgen";
     let d = Draft {
         to: "test@localhost".into(),
@@ -1169,7 +1268,7 @@ pub fn selftest_imap(spec: &str) -> Result<String, String> {
     let mut got_body = false;
     for ev in drain(&rx) {
         match ev {
-            Ev::List(_, _, items) => uid = items.iter().find(|s| s.subject == subject).map(|s| (s.uid, s.attach)),
+            Ev::List(_, _, items, _) => uid = items.iter().find(|s| s.subject == subject).map(|s| (s.uid, s.attach)),
             Ev::Bodies(_, _, b) => got_body = b.iter().any(|f| f.text.contains("äöü") && f.attachments.len() == 1),
             Ev::Error(_, e) => return Err(e),
             _ => {}
@@ -1191,7 +1290,7 @@ pub fn selftest_imap(spec: &str) -> Result<String, String> {
     w.exec(&Cmd::Open(archive.clone()))?;
     let archived = drain(&rx)
         .into_iter()
-        .any(|ev| matches!(ev, Ev::List(_, f, items) if f == archive && items.iter().any(|s| s.subject == subject && s.flagged)));
+        .any(|ev| matches!(ev, Ev::List(_, f, items, _) if f == archive && items.iter().any(|s| s.subject == subject && s.flagged)));
     check(archived, "markiert + ins Archiv verschoben", &mut log)?;
 
     // Verbindungsabbruch simulieren: Sitzung wegwerfen, nächster Befehl muss neu verbinden
@@ -1229,7 +1328,7 @@ pub fn selftest_imap(spec: &str) -> Result<String, String> {
             let mut list_uid = None;
             for ev in drain(&rx) {
                 match ev {
-                    Ev::List(_, _, items) => list_uid = items.iter().find(|s| s.subject == smtp_subject).map(|s| s.uid),
+                    Ev::List(_, _, items, _) => list_uid = items.iter().find(|s| s.subject == smtp_subject).map(|s| s.uid),
                     Ev::Bodies(_, _, b) => {
                         if let Some(f) = b.into_iter().find(|f| f.subject == smtp_subject) {
                             found = Some(f);
@@ -1323,7 +1422,7 @@ mod tests {
         assert_eq!(with_signature("", "", "Lena"), "\n\n-- \nLena");
         assert_eq!(
             with_signature("Danke!\n", "\n\nAm X schrieb Y:\n> a\n", "Lena\nStudio"),
-            "Danke!\n\n-- \nLena\nStudio\n\nAm X schrieb Y:\n> a\n"
+            "Danke!\n\nLena\nStudio\n\nAm X schrieb Y:\n> a\n" // Antwort: ohne Trenner über dem Zitat
         );
         // Vorschau schneidet die Signatur ab
         assert_eq!(preview_of(&with_signature("Hallo", "", "Lena")), "Hallo");

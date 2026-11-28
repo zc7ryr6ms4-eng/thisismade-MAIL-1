@@ -323,7 +323,14 @@ pub fn open(app: &Rc<App>, edit: Option<usize>) {
                 }
             }
             app.start_workers();
-            app.flash(&format!("Konto {} gespeichert", a.email));
+            if config::uses_keyring(&a) {
+                app.flash(&format!("Konto {} gespeichert · Passwort im Schlüsselbund", a.email));
+            } else {
+                app.flash(&format!(
+                    "Achtung: Kein Schlüsselbund verfügbar – Passwort für {} liegt geschützt (nur für dich lesbar) in der Konfigurationsdatei",
+                    a.email
+                ));
+            }
             win.close();
         }
     };

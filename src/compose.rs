@@ -92,6 +92,7 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
     // 01 Kopf
     inner.append(&section("01", "empfänger"));
     let acc_idx = Rc::new(Cell::new(acc.min(accounts.len().saturating_sub(1))));
+    let tv_holder: Rc<RefCell<Option<gtk::TextView>>> = Rc::new(RefCell::new(None));
     let from_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let fl = label("VON", "field-label");
     fl.set_size_request(70, -1);
@@ -118,9 +119,27 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
         let acc_idx = acc_idx.clone();
         let n = accounts.len().max(1);
         let set_from = set_from.clone();
+        let accounts2 = accounts.clone();
+        let tv_sig = tv_holder.clone();
         from_btn.connect_clicked(move |_| {
+            let old = accounts2
+                .get(acc_idx.get())
+                .map(|a| mail::clean_signature(&a.signature))
+                .unwrap_or_default();
             acc_idx.set((acc_idx.get() + 1) % n);
             set_from(acc_idx.get());
+            // Signatur des neuen Absenders einsetzen (nur wenn die alte unverändert im Text steht)
+            let new = accounts2
+                .get(acc_idx.get())
+                .map(|a| mail::clean_signature(&a.signature))
+                .unwrap_or_default();
+            if let Some(tv) = tv_sig.borrow().as_ref() {
+                let buf = tv.buffer();
+                let text = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
+                if !old.is_empty() && old != new && text.contains(&old) {
+                    buf.set_text(&text.replacen(&old, &new, 1));
+                }
+            }
         });
     }
     from_row.append(&from_btn);
@@ -143,6 +162,7 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
     tbox.add_css_class("quick");
     tbox.set_vexpand(true);
     let tv = gtk::TextView::new();
+    *tv_holder.borrow_mut() = Some(tv.clone());
     tv.add_css_class("plain");
     tv.add_css_class("bodytext");
     tv.set_wrap_mode(gtk::WrapMode::WordChar);
@@ -262,6 +282,8 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
         let status = status.clone();
         let tv = tv.clone();
         let in_reply_to = d.in_reply_to.clone();
+        let answers_target = d.answers.clone();
+        let acc_orig = acc;
         let references = d.references.clone();
         send_btn.connect_clicked(move |btn| {
             let buf = tv.buffer();
@@ -273,6 +295,7 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
                 in_reply_to: in_reply_to.clone(),
                 references: references.clone(),
                 attachments: atts.borrow().clone(),
+                answers: answers_target.clone(),
             };
             if app.demo {
                 app.flash("Demo-Modus: nicht gesendet");
@@ -305,12 +328,12 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
             let win3 = win2.clone();
             let status = status.clone();
             let btn = btn.clone();
-            let answered = !draft.in_reply_to.is_empty();
+            let answers = if i == acc_orig { draft.answers.clone() } else { None };
             glib::spawn_future_local(async move {
                 if let Ok(res) = srx.recv().await {
                     match res {
                         Ok(raw) => {
-                            app.after_sent(i, raw, answered);
+                            app.after_sent(i, raw, answers);
                             win3.close();
                         }
                         Err(e) => {
