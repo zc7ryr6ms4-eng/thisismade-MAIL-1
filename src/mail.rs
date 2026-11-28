@@ -84,16 +84,11 @@ pub struct Full {
 impl Full {
     /// Bild-Anhänge, die nicht schon eingebettet im HTML stehen.
     pub fn image_attachments(&self) -> Vec<(String, Vec<u8>)> {
-        let html = self.html.as_deref().unwrap_or("");
         self.attachments
             .iter()
             .filter(|a| crate::html::is_image(&a.mime.to_lowercase()))
-            .filter(|a| {
-                !self
-                    .inline
-                    .iter()
-                    .any(|i| i.data == a.data && html.contains(&format!("cid:{}", i.cid)))
-            })
+            // eingebettete Bilder (per cid oder direkt im Text) nicht doppelt zeigen
+            .filter(|a| !self.inline.iter().any(|i| i.data == a.data))
             .map(|a| (a.mime.to_lowercase(), a.data.clone()))
             .collect()
     }
@@ -1643,9 +1638,10 @@ mod tests {
         let f = parse_full(1, &msg.formatted());
         let html = f.html.clone().expect("HTML erkannt");
         assert!(html.contains("<h1>Hallo</h1>"));
-        assert_eq!(f.inline.len(), 1);
-        assert_eq!(f.inline[0].cid, "logo123");
-        assert_eq!(f.inline[0].data, png);
+        let cids: Vec<_> = f.inline.iter().filter(|i| !i.cid.is_empty()).collect();
+        assert_eq!(cids.len(), 1);
+        assert_eq!(cids[0].cid, "logo123");
+        assert_eq!(cids[0].data, png);
         let doc = crate::html::prepare(&html, &f.inline, &f.image_attachments(), false);
         assert!(doc.contains(&format!("data:image/png;base64,{}", crate::html::base64(&png))));
         assert!(!doc.contains("cid:logo123"));

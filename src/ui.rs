@@ -85,7 +85,9 @@ pub struct App {
     banner_load: gtk::Button,
     banner_always: gtk::Button,
     /// UID, für die externe Bilder einmalig erlaubt wurden
-    remote_once: Cell<Option<u32>>,
+    remote_once: RefCell<Option<(usize, String, u32)>>,
+    /// zuletzt in die HTML-Ansicht geladen: (Konto, Ordner, UID, extern erlaubt)
+    html_loaded: RefCell<Option<(usize, String, u32, bool)>>,
     flag_btn: gtk::Button,
     quick: gtk::Entry,
     quick_hint: gtk::Label,
@@ -536,6 +538,7 @@ impl App {
         body_stack.set_vexpand(true);
         body_stack.add_named(&reader_scroll, Some("text"));
         let html_view = crate::htmlview::HtmlView::new();
+        banner_browser.set_visible(html_view.is_none());
         if let Some(v) = &html_view {
             body_stack.add_named(&v.widget, Some("html"));
         }
@@ -644,7 +647,8 @@ impl App {
             banner_label,
             banner_load: banner_load.clone(),
             banner_always: banner_always.clone(),
-            remote_once: Cell::new(None),
+            remote_once: RefCell::new(None),
+            html_loaded: RefCell::new(None),
             flag_btn,
             quick,
             quick_hint,
@@ -744,10 +748,9 @@ impl App {
         app.list.add_controller(keyc);
         let a = app.clone();
         banner_load.connect_clicked(move |_| {
-            if let Some(uid) = a.st.borrow().sel {
-                a.remote_once.set(Some(uid));
-            }
-            if let Some(uid) = a.st.borrow().sel {
+            let target = a.selected_summary().map(|(acc, f, s)| (acc, f, s.uid));
+            if let Some((acc, f, uid)) = target {
+                *a.remote_once.borrow_mut() = Some((acc, f, uid));
                 a.render_reader(uid);
             }
         });
@@ -766,8 +769,8 @@ impl App {
         });
         let a = app.clone();
         banner_browser.connect_clicked(move |_| {
-            if let Some((_, _, f)) = a.selected_full() {
-                let allow = a.remote_allowed(f.uid);
+            if let Some((acc, folder, f)) = a.selected_full() {
+                let allow = a.remote_allowed(acc, &folder, f.uid);
                 let html = f.html.clone().unwrap_or_else(|| crate::html::text_to_html(&f.text));
                 let doc = crate::html::prepare(&html, &f.inline, &f.image_attachments(), allow);
                 crate::htmlview::open_in_browser(&a.win, &doc, f.uid);
@@ -1481,7 +1484,7 @@ impl App {
         if s.uid != uid {
             return;
         }
-        let full = self.st.borrow().bodies.get(&(acc, folder, uid)).cloned();
+        let full = self.st.borrow().bodies.get(&(acc, folder.clone(), uid)).cloned();
         self.reader.set_visible_child_name("msg");
         self.r_avatar.set_text(&initials(&s.from_name));
         self.r_name.set_text(&s.from_name);
@@ -1501,7 +1504,7 @@ impl App {
                     to.push_str(&format!(" · Kopie: {}", f.cc.join(", ")));
                 }
                 self.r_to.set_text(&to);
-                self.show_body(&f);
+                self.show_body(acc, &folder, &f);
                 self.r_att.set_visible(!f.attachments.is_empty());
                 for att in f.attachments.iter() {
                     self.r_att.insert(&self.attachment_chip(att), -1);
@@ -1523,8 +1526,8 @@ impl App {
         }
     }
 
-    fn remote_allowed(&self, uid: u32) -> bool {
-        self.st.borrow().cfg.load_remote_images || self.remote_once.get() == Some(uid)
+    fn remote_allowed(&self, acc: usize, folder: &str, uid: u32) -> bool {
+        self.st.borrow().cfg.load_remote_images || *self.remote_once.borrow() == Some((acc, folder.to_string(), uid))
     }
 
     fn clear_images(&self) {
@@ -1534,15 +1537,20 @@ impl App {
     }
 
     /// Inhalt anzeigen: HTML (mit Bildern) in der WebKit-Ansicht, sonst Text + Bilder.
-    fn show_body(&self, f: &Full) {
+    fn show_body(&self, acc: usize, folder: &str, f: &Full) {
         let images = f.image_attachments();
-        let allow = self.remote_allowed(f.uid);
+        let allow = self.remote_allowed(acc, folder, f.uid);
         let remote = f.html.as_deref().map(crate::html::has_remote).unwrap_or(false);
         self.clear_images();
         if let Some(view) = &self.html_view {
             if f.html.is_some() || !images.is_empty() {
-                let html = f.html.clone().unwrap_or_else(|| crate::html::text_to_html(&f.text));
-                view.load(&crate::html::prepare(&html, &f.inline, &images, allow));
+                // nur neu laden, wenn sich Nachricht oder Erlaubnis geändert haben
+                let key = (acc, folder.to_string(), f.uid, allow);
+                if self.html_loaded.borrow().as_ref() != Some(&key) {
+                    let html = f.html.clone().unwrap_or_else(|| crate::html::text_to_html(&f.text));
+                    view.load(&crate::html::prepare(&html, &f.inline, &images, allow));
+                    *self.html_loaded.borrow_mut() = Some(key);
+                }
                 self.body_stack.set_visible_child_name("html");
                 self.banner.set_visible(remote && !allow);
                 self.banner_label
@@ -1553,6 +1561,7 @@ impl App {
             }
         }
         // Textansicht (macOS bzw. reine Textmails)
+        *self.html_loaded.borrow_mut() = None;
         self.body_stack.set_visible_child_name("text");
         let text: String = f.text.trim_end().chars().take(200_000).collect();
         let text = if text.trim().is_empty() && !f.attachments.is_empty() {

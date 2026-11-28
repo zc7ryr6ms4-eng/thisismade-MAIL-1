@@ -50,17 +50,20 @@ pub fn is_image(mime: &str) -> bool {
     )
 }
 
-/// HTML-Fassung der Mail (nur wenn sie wirklich HTML enthält) und alle eingebetteten Teile.
+/// HTML-Fassung der Mail (nur wenn sie wirklich HTML enthält) und alle eingebetteten
+/// Bilder. Bilder, die direkt im Text stehen (ohne cid), werden mit leerer cid
+/// vermerkt, damit sie nicht zusätzlich als Anhang erscheinen.
 pub fn extract(m: &Message) -> (Option<String>, Vec<Inline>) {
     let mut inline = vec![];
     for p in m.parts.iter() {
         if let Some(cid) = p.content_id() {
-            if p.is_binary() || p.is_text() {
+            let mime = mime_of(p);
+            if p.is_binary() && is_image(&mime) {
                 let cid = cid.trim().trim_start_matches('<').trim_end_matches('>').to_string();
                 if !cid.is_empty() {
                     inline.push(Inline {
                         cid,
-                        mime: mime_of(p),
+                        mime,
                         data: p.contents().to_vec(),
                     });
                 }
@@ -84,6 +87,11 @@ pub fn extract(m: &Message) -> (Option<String>, Vec<Inline>) {
             let mime = mime_of(p);
             if is_image(&mime) {
                 html.push_str(&format!("<p><img src=\"data:{mime};base64,{}\"></p>", base64(p.contents())));
+                inline.push(Inline {
+                    cid: String::new(),
+                    mime,
+                    data: p.contents().to_vec(),
+                });
             }
         }
     }
@@ -112,13 +120,62 @@ pub fn has_remote(html: &str) -> bool {
         || compact.contains("url(//")
 }
 
+/// Höchstens so viele Bytes dürfen durch eingebettete Bilder dazukommen (Schutz vor
+/// Mails, die ein großes Bild tausendfach referenzieren).
+const MAX_EXPANSION: usize = 64 * 1024 * 1024;
+
 fn replace_cids(html: &str, inline: &[Inline]) -> String {
+    let mut parts: Vec<&Inline> = inline.iter().filter(|i| !i.cid.is_empty()).collect();
+    // längste zuerst, damit „cid:a“ nicht in „cid:ab“ ersetzt wird
+    parts.sort_by(|a, b| b.cid.len().cmp(&a.cid.len()));
     let mut out = html.to_string();
-    for i in inline {
+    let mut added = 0usize;
+    for i in parts {
+        let needle = format!("cid:{}", i.cid.to_ascii_lowercase());
+        let hits: Vec<usize> = out.to_ascii_lowercase().match_indices(&needle).map(|(p, _)| p).collect();
+        if hits.is_empty() {
+            continue; // nicht referenziert → gar nicht erst kodieren
+        }
         let uri = format!("data:{};base64,{}", i.mime, base64(&i.data));
-        for pat in [format!("cid:{}", i.cid), format!("CID:{}", i.cid), format!("Cid:{}", i.cid)] {
-            if out.contains(&pat) {
-                out = out.replace(&pat, &uri);
+        let mut res = String::with_capacity(out.len());
+        let mut last = 0;
+        for p in hits {
+            if added + uri.len() > MAX_EXPANSION {
+                break;
+            }
+            res.push_str(&out[last..p]);
+            res.push_str(&uri);
+            added += uri.len();
+            last = p + needle.len();
+        }
+        res.push_str(&out[last..]);
+        out = res;
+    }
+    out
+}
+
+/// Macht Steuer-Tags des Absenders wirkungslos: <meta> (Weiterleitung, eigene
+/// Richtlinien), <base> und – solange Netzinhalte gesperrt sind – <link>
+/// (prefetch/preconnect/dns-prefetch, Stylesheets aus dem Netz).
+pub fn neutralize(html: &str, allow_remote: bool) -> String {
+    let mut tags = vec!["<meta", "<base"];
+    if !allow_remote {
+        tags.push("<link");
+    }
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut i = 0;
+    while i < html.len() {
+        match tags.iter().filter_map(|t| lower[i..].find(t).map(|p| (p, *t))).min_by_key(|x| x.0) {
+            Some((p, t)) => {
+                out.push_str(&html[i..i + p]);
+                out.push_str("<x-");
+                out.push_str(&html[i + p + 1..i + p + t.len()]);
+                i += p + t.len();
+            }
+            None => {
+                out.push_str(&html[i..]);
+                break;
             }
         }
     }
@@ -133,7 +190,7 @@ pub fn prepare(html: &str, inline: &[Inline], extra_images: &[(String, Vec<u8>)]
         "default-src 'none'; img-src data:{remote}; style-src 'unsafe-inline' data:{remote}; \
          font-src data:{remote}; media-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'"
     );
-    let mut body = replace_cids(html, inline);
+    let mut body = replace_cids(&neutralize(html, allow_remote), inline);
     for (mime, data) in extra_images {
         body.push_str(&format!(
             "<p class=\"mail1-att\"><img src=\"data:{mime};base64,{}\"></p>",
@@ -219,6 +276,48 @@ mod tests {
         assert!(out.contains("default-src 'none'"));
         assert!(!out.contains("img-src data: https:"));
         assert!(prepare("x", &[], &[], true).contains("img-src data: https: http:"));
+    }
+
+    #[test]
+    fn hostile_html() {
+        let evil = "<META http-equiv=refresh content=\"0;url=https://t.example\"><link rel=dns-prefetch href=//t.example><BASE href=https://t.example/>";
+        let out = prepare(evil, &[], &[], false).to_ascii_lowercase();
+        assert!(!out.contains("<meta http-equiv=refresh"));
+        assert!(!out.contains("<link rel=dns"));
+        assert!(!out.contains("<base href"));
+        // unsere eigene CSP steht ganz vorne
+        assert!(out.starts_with("<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"content-security-policy\""));
+        // mit erlaubten Netzinhalten bleiben Stylesheets, meta wird trotzdem entschärft
+        let ok = prepare(
+            "<link rel=stylesheet href=https://x/s.css><meta http-equiv=refresh>",
+            &[],
+            &[],
+            true,
+        );
+        assert!(ok.contains("<link rel=stylesheet") && ok.contains("<x-meta http-equiv=refresh>"));
+    }
+
+    #[test]
+    fn cid_prefix_and_case() {
+        let inl = vec![
+            Inline {
+                cid: "a".into(),
+                mime: "image/png".into(),
+                data: b"A".to_vec(),
+            },
+            Inline {
+                cid: "ab".into(),
+                mime: "image/png".into(),
+                data: b"B".to_vec(),
+            },
+        ];
+        let out = prepare("<img src=\"CID:ab\"><img src=\"cid:a\">", &inl, &[], false);
+        let want = format!(
+            "data:image/png;base64,{}\"><img src=\"data:image/png;base64,{}",
+            base64(b"B"),
+            base64(b"A")
+        );
+        assert!(out.contains(&want));
     }
 
     #[test]
