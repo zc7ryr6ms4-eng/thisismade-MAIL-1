@@ -1070,14 +1070,14 @@ pub fn build_message(acc: &Account, d: &Draft) -> Result<lettre::Message, String
         .trim()
         .parse()
         .map_err(|_| format!("Ungültige Absenderadresse: {}", acc.email))?;
-    let from = lettre::message::Mailbox::new(
-        if acc.name.trim().is_empty() {
-            None
-        } else {
-            Some(acc.name.trim().to_string())
-        },
-        from_addr,
-    );
+    // Anzeigename: leer, gleich der Adresse oder selbst eine Adresse → weglassen
+    let name = acc.name.trim();
+    let name = if name.is_empty() || name.contains('@') || name.eq_ignore_ascii_case(acc.email.trim()) {
+        None
+    } else {
+        Some(name.to_string())
+    };
+    let from = lettre::message::Mailbox::new(name, from_addr);
     let to = mailboxes(&d.to)?;
     let cc = mailboxes(&d.cc)?;
     if to.is_empty() && cc.is_empty() {
@@ -1795,6 +1795,30 @@ mod tests {
         assert!(f.image_attachments().is_empty());
         // reine Textmail: kein HTML
         assert!(parse_full(2, RAW).html.is_none());
+    }
+
+    #[test]
+    fn sender_name_variants() {
+        let d = Draft {
+            to: "a@example.org".into(),
+            subject: "x".into(),
+            body: "y".into(),
+            ..Default::default()
+        };
+        for name in ["online@thisismade.de", "", "Dr. Max (privat)", "Müller, Jürgen", "thisismade"] {
+            let acc = Account {
+                name: name.into(),
+                email: " online@thisismade.de ".into(),
+                ..Default::default()
+            };
+            let raw = String::from_utf8(build_message(&acc, &d).unwrap_or_else(|e| panic!("{name}: {e}")).formatted()).unwrap();
+            assert!(raw.contains("online@thisismade.de"), "{name}");
+        }
+        let acc = Account {
+            email: "kein-at".into(),
+            ..Default::default()
+        };
+        assert!(build_message(&acc, &d).unwrap_err().contains("Absenderadresse"));
     }
 
     #[test]
