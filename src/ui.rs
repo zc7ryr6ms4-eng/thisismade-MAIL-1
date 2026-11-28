@@ -351,6 +351,8 @@ impl App {
         let b_archive = pill("archiv", Some("archive"), &[]);
         let b_delete = pill("löschen", Some("trash"), &[]);
         let b_junk = pill("werbung", Some("junk"), &[]);
+        let b_move = pill("verschieben", Some("folder"), &[]);
+        b_move.set_tooltip_text(Some("In einen Ordner verschieben (oder Mail auf einen Ordner links ziehen)"));
         let b_reply = pill("antworten", Some("reply"), &[]);
         let b_replyall = pill("allen", Some("replyall"), &[]);
         let b_forward = pill("weiter", Some("forward"), &[]);
@@ -365,6 +367,7 @@ impl App {
             b_reply.upcast_ref(),
             vsep().upcast_ref(),
             b_junk.upcast_ref(),
+            b_move.upcast_ref(),
             b_delete.upcast_ref(),
             b_archive.upcast_ref(),
             vsep().upcast_ref(),
@@ -689,6 +692,8 @@ impl App {
         b_delete.connect_clicked(move |_| a.delete_current());
         let a = app.clone();
         b_junk.connect_clicked(move |_| a.move_current(Role::Junk));
+        let a = app.clone();
+        b_move.connect_clicked(move |b| a.show_move_menu(b));
         let a = app.clone();
         b_reply.connect_clicked(move |_| a.reply(false));
         let a = app.clone();
@@ -1169,6 +1174,7 @@ impl App {
                     0
                 };
                 let row = item(folder_icon(f.role), &f.label, count, true);
+                self.add_folder_drop(&row, i, &f.name);
                 if f.depth > 0 {
                     if let Some(bx) = row.child() {
                         bx.set_margin_start(18 + 14 * f.depth as i32);
@@ -1324,7 +1330,17 @@ impl App {
         let sel = self.st.borrow().sel;
         let mut sel_idx = None;
         for (i, s) in vis.iter().enumerate() {
-            self.list.append(&Self::message_row(s));
+            let row = Self::message_row(s);
+            let drag = gtk::DragSource::new();
+            drag.set_actions(gtk::gdk::DragAction::MOVE);
+            let uid = s.uid;
+            drag.connect_prepare(move |_, _, _| Some(gtk::gdk::ContentProvider::for_value(&format!("mail1-uid:{uid}").to_value())));
+            let r2 = row.clone();
+            drag.connect_drag_begin(move |src, _| {
+                src.set_icon(Some(&gtk::WidgetPaintable::new(Some(&r2))), 20, 20);
+            });
+            row.add_controller(drag);
+            self.list.append(&row);
             if Some(s.uid) == sel {
                 sel_idx = Some(i as i32);
             }
@@ -1798,6 +1814,116 @@ impl App {
         }
         self.update_flag_button(on);
         self.rebuild_list();
+    }
+
+    /// Zielordner für das Ablegen gezogener Nachrichten.
+    fn add_folder_drop(self: &Rc<Self>, row: &gtk::ListBoxRow, acc: usize, folder: &str) {
+        let drop = gtk::DropTarget::new(String::static_type(), gtk::gdk::DragAction::MOVE);
+        let (a, folder) = (self.clone(), folder.to_string());
+        drop.connect_drop(move |_, value, _, _| {
+            let uid = value
+                .get::<String>()
+                .ok()
+                .and_then(|s| s.strip_prefix("mail1-uid:").and_then(|x| x.parse::<u32>().ok()));
+            match uid {
+                Some(uid) => {
+                    a.move_to_folder(uid, acc, &folder);
+                    true
+                }
+                None => false,
+            }
+        });
+        let r = row.clone();
+        drop.connect_enter(move |_, _, _| {
+            r.add_css_class("drop-hover");
+            gtk::gdk::DragAction::MOVE
+        });
+        let r = row.clone();
+        drop.connect_leave(move |_| r.remove_css_class("drop-hover"));
+        row.add_controller(drop);
+    }
+
+    /// Verschiebt die Nachricht `uid` des geöffneten Ordners nach `dest` (gleiches Konto).
+    pub fn move_to_folder(self: &Rc<Self>, uid: u32, acc: usize, dest: &str) {
+        let Some((cur_acc, folder)) = self.st.borrow().cur.clone() else {
+            return;
+        };
+        if acc != cur_acc {
+            self.flash("Verschieben zwischen verschiedenen Konten ist nicht möglich");
+            return;
+        }
+        if folder == dest {
+            return;
+        }
+        let label = self
+            .st
+            .borrow()
+            .folders
+            .get(acc)
+            .and_then(|fs| fs.iter().find(|f| f.name == dest).map(|f| f.label.clone()))
+            .unwrap_or_else(|| dest.to_string());
+        if !self.demo {
+            self.send_cmd(acc, Cmd::Move(folder, uid, dest.to_string()));
+        }
+        self.remove_uid_locally(uid);
+        self.flash(&format!("Verschoben nach „{label}“"));
+        if !self.demo {
+            self.send_cmd(acc, Cmd::Sync);
+        }
+    }
+
+    /// Liste der Ordner des Kontos zum Verschieben der ausgewählten Nachricht.
+    fn show_move_menu(self: &Rc<Self>, anchor: &gtk::Button) {
+        let Some((acc, cur, s)) = self.selected_summary() else {
+            self.flash("Bitte zuerst eine Nachricht auswählen");
+            return;
+        };
+        let folders: Vec<Folder> = self.st.borrow().folders.get(acc).cloned().unwrap_or_default();
+        let pop = gtk::Popover::new();
+        pop.set_parent(anchor);
+        pop.set_has_arrow(false);
+        let bx = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        bx.set_margin_top(6);
+        bx.set_margin_bottom(6);
+        bx.set_margin_start(6);
+        bx.set_margin_end(6);
+        bx.append(&label(&"verschieben nach".to_uppercase(), "sec-label"));
+        for f in folders.iter().filter(|f| f.name != cur) {
+            let b = pill(&f.label, Some(folder_icon(f.role)), &[]);
+            b.set_halign(gtk::Align::Fill);
+            if let Some(l) = b.child().and_then(|c| c.last_child()).and_downcast::<gtk::Label>() {
+                l.set_xalign(0.0);
+            }
+            if f.depth > 0 {
+                b.set_margin_start(14 * f.depth as i32);
+            }
+            let (a, p, dest, uid) = (self.clone(), pop.clone(), f.name.clone(), s.uid);
+            b.connect_clicked(move |_| {
+                p.popdown();
+                a.move_to_folder(uid, acc, &dest);
+            });
+            bx.append(&b);
+        }
+        let sc = gtk::ScrolledWindow::new();
+        sc.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        sc.set_propagate_natural_height(true);
+        sc.set_max_content_height(520);
+        sc.set_child(Some(&bx));
+        pop.set_child(Some(&sc));
+        pop.connect_closed(|p| p.unparent());
+        pop.popup();
+    }
+
+    /// Entfernt eine Nachricht aus der Liste (nach Verschieben/Löschen) und wählt die nächste.
+    fn remove_uid_locally(self: &Rc<Self>, uid: u32) {
+        let was_selected = self.st.borrow().sel == Some(uid);
+        if !was_selected {
+            self.st.borrow_mut().msgs.retain(|m| m.uid != uid);
+            self.rebuild_list();
+            self.update_display();
+            return;
+        }
+        self.remove_selected_locally();
     }
 
     fn remove_selected_locally(self: &Rc<Self>) {

@@ -1,4 +1,10 @@
-## thisismade MAIL-1 1.4.0
+## thisismade MAIL-1 1.5.0
+
+**Neu in 1.5.0**
+- E-Mails in jeden Ordner verschieben: Knopf „verschieben“ (Ordnerliste) oder Mail aus der Liste auf einen Ordner in der Seitenleiste ziehen
+- Installation per Einzeiler (Repository ist öffentlich)
+
+## Version 1.4.0
 
 **Neu in 1.4.0**
 - Antworten und Weiterleiten schicken die Original-Mail als HTML mit – mit Layout und allen Bildern (wie Apple Mail). Antworten zitieren eingerückt, Weiterleitungen vollständig.
@@ -44,9 +50,9 @@ E-Mail-Programm in Rust (GTK4) im thisismade-Design: Aufbau wie Apple Mail, Ger�
 | **Debian 13** (Trixie) | `thisismade-mail-1_*_debian13_amd64.deb` |
 | **macOS 14+** (Apple Silicon) | `.dmg` (App auf „Programme“ ziehen) oder `.pkg` (Installer) |
 
-**Ubuntu/Debian im Terminal** (privates Repository, einmal `gh auth login`):
+**Ubuntu/Debian im Terminal** (ein Befehl):
 ```bash
-gh release download --repo zc7ryr6ms4-eng/thisismade-MAIL-1 --pattern install.sh && bash install.sh
+wget -qO- https://raw.githubusercontent.com/zc7ryr6ms4-eng/thisismade-MAIL-1/main/install.sh | bash
 ```
 
 **macOS, erster Start:** Die App ist nicht von Apple notarisiert → im Finder Rechtsklick auf die App → „Öffnen“.

@@ -204,6 +204,8 @@ pub enum Cmd {
     Flag(String, u32, &'static str, bool),
     /// In ein Postfach mit dieser Rolle verschieben (Archiv, Werbung, Papierkorb).
     MoveRole(String, u32, Role),
+    /// In einen bestimmten Ordner verschieben (von, UID, nach)
+    Move(String, u32, String),
     /// Löschen: in den Papierkorb bzw. im Papierkorb endgültig.
     Delete(String, u32),
     /// Gesendete Nachricht im Ordner „Gesendet“ ablegen.
@@ -768,6 +770,18 @@ impl Worker {
                 self.sess()?.uid_store(uid.to_string(), q)?;
                 Ok(())
             }
+            Cmd::Move(f, uid, dest) => {
+                if f == dest {
+                    return Ok(());
+                }
+                if !self.folders.iter().any(|x| &x.name == dest) {
+                    self.sync()?;
+                    if !self.folders.iter().any(|x| &x.name == dest) {
+                        return Err(E::from(format!("Ordner „{dest}“ gibt es nicht (mehr)")));
+                    }
+                }
+                self.move_to(f, *uid, dest)
+            }
             Cmd::MoveRole(f, uid, role) => {
                 let dest = self.folder_for(*role)?;
                 if &dest == f {
@@ -1064,7 +1078,7 @@ pub fn spawn(idx: usize, gen: u64, acc: Account, pw: String, tx: async_channel::
                     w.send(Ev::Error(idx, e));
                     // Fehlgeschlagene Änderung (Löschen/Verschieben/Flag): Liste vom Server
                     // neu laden, damit die Anzeige wieder dem echten Stand entspricht.
-                    if let Cmd::MoveRole(f, ..) | Cmd::Delete(f, _) | Cmd::Flag(f, ..) = &cmd {
+                    if let Cmd::MoveRole(f, ..) | Cmd::Move(f, ..) | Cmd::Delete(f, _) | Cmd::Flag(f, ..) = &cmd {
                         if !stop2.load(std::sync::atomic::Ordering::SeqCst) {
                             let _ = w.exec(&Cmd::Open(f.clone()));
                         }
@@ -1659,6 +1673,23 @@ pub fn selftest_imap(spec: &str) -> Result<String, String> {
         .into_iter()
         .any(|ev| matches!(ev, Ev::List(_, f, items, _) if f == archive && items.iter().any(|s| s.subject == subject && s.flagged)));
     check(archived, "markiert + ins Archiv verschoben", &mut log)?;
+    // in einen eigenen Ordner verschieben
+    {
+        let s = w.sess().map_err(|e| e.msg)?;
+        let _ = s.create("Projekte"); // existiert evtl. schon
+    }
+    w.exec(&Cmd::Sync)?;
+    w.exec(&Cmd::Move(archive.clone(), uid, "Projekte".into()))?;
+    w.exec(&Cmd::Open("Projekte".into()))?;
+    let moved = drain(&rx)
+        .into_iter()
+        .any(|ev| matches!(ev, Ev::List(_, f, items, _) if f == "Projekte" && items.iter().any(|s| s.subject == subject)));
+    check(moved, "in eigenen Ordner „Projekte“ verschoben", &mut log)?;
+    check(
+        w.exec(&Cmd::Move("Projekte".into(), 1, "GibtEsNicht".into())).is_err(),
+        "Verschieben in fehlenden Ordner wird abgelehnt",
+        &mut log,
+    )?;
 
     // Verbindungsabbruch simulieren: Sitzung wegwerfen, nächster Befehl muss neu verbinden
     w.session = None;

@@ -18,7 +18,10 @@ Fertige Pakete liegen unter **Releases**:
 - **Ubuntu 26.04 LTS:** `thisismade-mail-1_*_ubuntu26.04_amd64.deb` doppelt anklicken (oder `sudo apt install ./datei.deb`)
 - **Debian 13:** `thisismade-mail-1_*_debian13_amd64.deb`
 - **macOS 14+ (Apple Silicon):** `.dmg` öffnen und die App auf „Programme“ ziehen, oder den `.pkg`-Installer starten. Beim ersten Start Rechtsklick → „Öffnen“ (nicht notarisiert).
-- Terminal (Ubuntu/Debian): `bash install.sh` – nutzt `gh`, weil das Repository privat ist.
+- Terminal (Ubuntu/Debian), ein Befehl:
+  ```bash
+  wget -qO- https://raw.githubusercontent.com/zc7ryr6ms4-eng/thisismade-MAIL-1/main/install.sh | bash
+  ```
 
 Ohne Konto ausprobieren: `thisismade-mail-1 --demo`
 
@@ -30,7 +33,7 @@ Ohne Konto ausprobieren: `thisismade-mail-1 --demo`
 - **HTML-Mails mit Bildern** wie vom Absender gestaltet (WebKitGTK, ohne JavaScript); eingebettete Bilder und Bild-Anhänge werden direkt angezeigt. Externe Bilder aus dem Netz (oft Tracking-Pixel) erst nach Klick auf „laden“ bzw. „immer laden“. macOS: Bilder direkt, gestaltete Fassung per „im browser“
 - **Bilder im Text versenden:** Knopf „bild“ oder Bild in den Text ziehen – wird als HTML mit eingebetteten Bildern verschickt
 - Anhänge senden und speichern, Links öffnen im Browser
-- Archivieren, Löschen (Papierkorb), Werbung, Markieren, Filter „ungelesen“ / „markiert“, Suche
+- Verschieben in jeden Ordner (Knopf „verschieben“ oder Mail auf einen Ordner ziehen), Archivieren, Löschen (Papierkorb), Werbung, Markieren, Filter „ungelesen“ / „markiert“, Suche
 - Rotes LED-Display: ungelesen / gesamt, Abrufstatus, Lauflicht beim Synchronisieren
 - Abruf alle 2 Minuten, GNOME-Benachrichtigung bei neuen E-Mails
 - **Signatur** pro Konto (mehrzeilig, unter „konto“ → „03 Signatur“): bei neuen Mails mit dem Standard-Trenner „-- “, bei Antworten/Weiterleitungen über dem Zitat; auch in der Schnellantwort

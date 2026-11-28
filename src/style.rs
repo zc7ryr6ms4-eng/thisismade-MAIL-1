@@ -74,6 +74,7 @@ list.mailboxes > row:selected {
   box-shadow: inset 0 0 0 1px #bdbdbf;
 }
 list.mailboxes > row.header { min-height: 26px; padding-top: 10px; }
+list.mailboxes > row.drop-hover { background-color: #fff4ea; box-shadow: inset 0 0 0 1px #ff6600; }
 list.mailboxes > row.header:hover { background-color: transparent; }
 .mb-label { font-size: 14px; }
 .mb-label.sub { font-size: 13.5px; }

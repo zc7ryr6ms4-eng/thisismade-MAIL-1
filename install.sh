@@ -5,8 +5,9 @@
 #
 # Reihenfolge:
 #   1. Liegt eine passende .deb-Datei neben diesem Skript (oder in dist/), wird sie installiert.
-#   2. Sonst wird das neueste Release von GitHub geladen (privates Repository: per `gh`,
-#      vorher einmal `gh auth login`).
+#   2. Sonst wird das neueste Release von GitHub geladen.
+#
+# Ein Befehl:  wget -qO- https://raw.githubusercontent.com/zc7ryr6ms4-eng/thisismade-MAIL-1/main/install.sh | bash
 #   3. Im Quellordner mit Rust/cargo wird das Paket selbst gebaut.
 set -euo pipefail
 
@@ -55,9 +56,8 @@ fi
 
 if [[ -z "$DEB" ]]; then
   cat >&2 <<MSG
-Kein Paket gefunden. Das Repository ist privat – so geht es:
-  • .deb aus dem GitHub-Release herunterladen und doppelt anklicken, oder
-  • einmal  gh auth login  ausführen und dieses Skript erneut starten.
+Kein Paket gefunden (keine Internetverbindung?). Alternativ:
+  • .deb von https://github.com/$REPO/releases/latest herunterladen und doppelt anklicken.
 MSG
   exit 1
 fi
