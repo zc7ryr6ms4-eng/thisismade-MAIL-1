@@ -6,6 +6,11 @@ E-Mail-Programm in Rust für Ubuntu/GNOME im thisismade-Design.
 
 ![Vorschau thisismade MAIL-1](docs/vorschau.jpg)
 
+<details><summary>Echter Screenshot (Ubuntu 26.04 LTS, Wayland, automatisch von GitHub Actions erzeugt)</summary>
+
+![Screenshot Ubuntu 26.04](docs/screenshot-ubuntu26.04.png)
+</details>
+
 ## Installieren
 
 Fertige Pakete liegen unter **Releases**:

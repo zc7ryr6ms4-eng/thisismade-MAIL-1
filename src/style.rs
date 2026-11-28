@@ -182,8 +182,10 @@ windowcontrols > button {
 windowcontrols > button:hover { background-color: #d4d4d2; }
 headerbar.mail1-hb windowcontrols > button { margin-top: 15px; margin-bottom: 15px; }
 .macos headerbar.mail1-hb windowcontrols > button { margin-top: 21px; margin-bottom: 21px; }
-.macos windowcontrols > button { min-width: 13px; min-height: 13px; border-radius: 7px; margin: 0 4px 0 0; }
-.macos windowcontrols > button image { opacity: 0; }
+.macos windowcontrols > button {
+  min-width: 13px; min-height: 13px; padding: 0; border-radius: 7px; margin-left: 0; margin-right: 8px;
+}
+.macos windowcontrols > button image { opacity: 0; -gtk-icon-size: 1px; min-width: 1px; min-height: 1px; padding: 0; margin: 0; }
 .macos windowcontrols > button.close { background-color: #ff5f57; }
 .macos windowcontrols > button.minimize { background-color: #febc2e; }
 .macos windowcontrols > button.maximize { background-color: #28c840; }
