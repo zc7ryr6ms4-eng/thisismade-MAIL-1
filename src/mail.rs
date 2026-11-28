@@ -1115,6 +1115,7 @@ pub fn reply_draft(m: &Full, own: &str, all: bool, when: &str) -> Draft {
         },
         references: refs,
         attachments: vec![],
+        answers: None,
     }
 }
 
