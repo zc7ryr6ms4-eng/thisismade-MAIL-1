@@ -344,10 +344,7 @@ impl From<imap::Error> for E {
     fn from(e: imap::Error) -> Self {
         // Nur echte Server-Antworten (NO/BAD) lassen die Verbindung intakt; nach allem
         // anderen (Ein-/Ausgabe, TLS, Parserfehler …) ist der Datenstrom nicht mehr sicher.
-        let lost = !matches!(
-            e,
-            imap::Error::No(_) | imap::Error::Bad(_) | imap::Error::Validate(_) | imap::Error::Append
-        );
+        let lost = !matches!(e, imap::Error::No(_) | imap::Error::Bad(_) | imap::Error::Validate(_));
         E { msg: e.to_string(), lost }
     }
 }
@@ -420,8 +417,16 @@ fn starttls_handshake(tcp: TcpStream, host: &str, port: u16) -> Result<TcpStream
     use std::io::{BufRead, BufReader, Write};
     let not_imap = |e: std::io::Error| format!("{host}:{port} antwortet nicht wie ein IMAP-Server – {e}");
     let mut reader = BufReader::new(tcp);
+    // Zeilen vor der Verschlüsselung begrenzen (Schutz gegen endlose Zeilen)
+    fn read_limited(reader: &mut BufReader<TcpStream>, out: &mut String) -> std::io::Result<usize> {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let n = reader.by_ref().take(8192).read_until(b'\n', &mut buf)?;
+        out.push_str(&String::from_utf8_lossy(&buf));
+        Ok(n)
+    }
     let mut greeting = String::new();
-    reader.read_line(&mut greeting).map_err(not_imap)?;
+    read_limited(&mut reader, &mut greeting).map_err(not_imap)?;
     if !greeting.starts_with("* OK") {
         return Err(format!("{host}:{port} antwortet nicht wie ein IMAP-Server ({})", greeting.trim()));
     }
@@ -433,7 +438,7 @@ fn starttls_handshake(tcp: TcpStream, host: &str, port: u16) -> Result<TcpStream
         let mut lines = vec![];
         loop {
             let mut l = String::new();
-            if reader.read_line(&mut l).map_err(not_imap)? == 0 {
+            if read_limited(reader, &mut l).map_err(not_imap)? == 0 {
                 return Err(format!("{host}:{port} hat die Verbindung beendet"));
             }
             if let Some(rest) = l.strip_prefix(&format!("{tag} ")) {
@@ -527,6 +532,10 @@ pub struct Worker {
     folders: Vec<Folder>,
     caps: Option<(bool, bool)>,
     last_inbox_uid: Option<u32>,
+    /// Trennzeichen der Ordnerhierarchie (aus LIST)
+    delimiter: Option<String>,
+    /// Zeitpunkt des letzten Befehls (für die Verbindungsprobe)
+    last_used: std::time::Instant,
 }
 
 impl Worker {
@@ -542,6 +551,8 @@ impl Worker {
             folders: vec![],
             caps: None,
             last_inbox_uid: None,
+            delimiter: None,
+            last_used: std::time::Instant::now(),
         }
     }
 
@@ -593,6 +604,16 @@ impl Worker {
         // Verbindungsabbruch automatisch erneut ausgeführt. Ablegen/Verschieben/Löschen
         // könnten auf dem Server schon geklappt haben → keine Doppelungen riskieren.
         let retry = matches!(cmd, Cmd::Sync | Cmd::Open(_) | Cmd::Body(..) | Cmd::Flag(..));
+        // Vor Befehlen, die nicht wiederholt werden dürfen: nach längerer Pause
+        // (Standby, Netzwechsel) erst mit NOOP prüfen, ob die Verbindung noch lebt.
+        if !retry && self.session.is_some() && self.last_used.elapsed() > Duration::from_secs(60) {
+            let alive = self.session.as_mut().map(|s| s.noop().is_ok()).unwrap_or(false);
+            if !alive {
+                self.session = None;
+                self.selected = None;
+            }
+        }
+        self.last_used = std::time::Instant::now();
         match self.exec_once(cmd) {
             Ok(()) => Ok(()),
             Err(e) if e.lost => {
@@ -693,9 +714,19 @@ impl Worker {
             Role::Drafts => "Drafts",
             _ => return Err(E::from("Kein passendes Postfach".to_string())),
         };
-        self.sess()?.create(name)?;
+        // Manche Server (Courier, manche Dovecot) erlauben Ordner nur unter „INBOX.“
+        let name = match self.sess()?.create(name) {
+            Ok(()) => name.to_string(),
+            Err(imap::Error::No(_)) | Err(imap::Error::Bad(_)) => {
+                let delim = self.delimiter.clone().unwrap_or_else(|| ".".into());
+                let alt = format!("INBOX{delim}{name}");
+                self.sess()?.create(&alt)?;
+                alt
+            }
+            Err(e) => return Err(e.into()),
+        };
         self.sync()?;
-        Ok(name.to_string())
+        Ok(name)
     }
 
     fn move_to(&mut self, from: &str, uid: u32, dest: &str) -> Result<(), E> {
@@ -723,6 +754,9 @@ impl Worker {
         sess.uid_store(uid.to_string(), "+FLAGS.SILENT (\\Deleted)")?;
         if uidplus {
             sess.uid_expunge(uid.to_string())?;
+        } else {
+            // nur im Papierkorb aufgerufen: dort ist das Leeren gelöschter Nachrichten gewollt
+            sess.expunge()?;
         }
         Ok(())
     }
@@ -739,6 +773,9 @@ impl Worker {
                 }
                 let name = n.name().to_string();
                 let delim = n.delimiter().unwrap_or("/").to_string();
+                if name.eq_ignore_ascii_case("INBOX") || self.delimiter.is_none() {
+                    self.delimiter = n.delimiter().map(|d| d.to_string());
+                }
                 let depth = if delim.is_empty() {
                     0
                 } else {
@@ -920,7 +957,9 @@ pub fn spawn(idx: usize, gen: u64, acc: Account, pw: String, tx: async_channel::
                     // Fehlgeschlagene Änderung (Löschen/Verschieben/Flag): Liste vom Server
                     // neu laden, damit die Anzeige wieder dem echten Stand entspricht.
                     if let Cmd::MoveRole(f, ..) | Cmd::Delete(f, _) | Cmd::Flag(f, ..) = &cmd {
-                        let _ = w.exec(&Cmd::Open(f.clone()));
+                        if !stop2.load(std::sync::atomic::Ordering::SeqCst) {
+                            let _ = w.exec(&Cmd::Open(f.clone()));
+                        }
                     }
                 }
                 w.send(Ev::Busy(idx, false));
@@ -1054,6 +1093,43 @@ pub fn with_signature(top: &str, rest: &str, sig: &str) -> String {
     } else {
         format!("{top}\n\n{block}{rest}")
     }
+}
+
+/// Tauscht beim Absenderwechsel nur den Signaturblock aus, nicht zufällige
+/// Treffer im eigenen Text: „-- \nalt“ am Ende bzw. „alt“ direkt vor dem Zitat.
+pub fn swap_signature(text: &str, old: &str, new: &str) -> Option<String> {
+    if old == new {
+        return None;
+    }
+    let quote_starts = ["\n\nAm ", "\n\n---------- Weitergeleitete Nachricht"];
+    let quote_pos = quote_starts.iter().filter_map(|q| text.find(q)).min();
+    if !old.is_empty() {
+        let trimmed = text.trim_end();
+        let dashed = format!("-- \n{old}");
+        if trimmed.ends_with(&dashed) {
+            let head = trimmed[..trimmed.len() - dashed.len()].trim_end();
+            return Some(if new.is_empty() {
+                head.to_string()
+            } else {
+                format!("{head}\n\n-- \n{new}")
+            });
+        }
+        if let Some(q) = quote_pos {
+            if text[..q].ends_with(old) {
+                let start = q - old.len();
+                return Some(format!("{}{new}{}", &text[..start], &text[q..]));
+            }
+        }
+        return None; // Signatur wurde bearbeitet → nichts anfassen
+    }
+    if new.is_empty() {
+        return None;
+    }
+    // bisher keine Signatur → neue an der richtigen Stelle einsetzen
+    Some(match quote_pos {
+        Some(q) => with_signature(&text[..q], &text[q..], new),
+        None => with_signature(text, "", new),
+    })
 }
 
 // ------------------------------------------------------------------ Antworten / Weiterleiten
@@ -1493,6 +1569,26 @@ mod tests {
         );
         // Vorschau schneidet die Signatur ab
         assert_eq!(preview_of(&with_signature("Hallo", "", "Lena")), "Hallo");
+    }
+
+    #[test]
+    fn signature_swap() {
+        // neue Mail: Block am Ende
+        assert_eq!(
+            swap_signature("Hallo Max\n\n-- \nMax", "Max", "Lena").as_deref(),
+            Some("Hallo Max\n\n-- \nLena")
+        );
+        // Antwort: Signatur direkt vor dem Zitat; der Name im eigenen Text bleibt
+        assert_eq!(
+            swap_signature("Danke Max\n\nMax\n\nAm X schrieb Y:\n> a", "Max", "Lena").as_deref(),
+            Some("Danke Max\n\nLena\n\nAm X schrieb Y:\n> a")
+        );
+        // bearbeitete Signatur bleibt unangetastet
+        assert_eq!(swap_signature("Text\n\n-- \nMax (geändert)", "Max", "Lena"), None);
+        // vorher keine Signatur → einsetzen
+        assert_eq!(swap_signature("Text", "", "Lena").as_deref(), Some("Text\n\n-- \nLena"));
+        // auf leere Signatur wechseln → Trenner verschwindet
+        assert_eq!(swap_signature("Text\n\n-- \nMax", "Max", "").as_deref(), Some("Text"));
     }
 
     #[test]

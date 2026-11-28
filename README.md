@@ -24,15 +24,26 @@ Ohne Konto ausprobieren: `thisismade-mail-1 --demo`
 
 ## Funktionen
 
-- Mehrere IMAP-Konten (SSL/TLS oder STARTTLS), Serverdaten bekannter Anbieter werden automatisch eingetragen (Gmail, GMX, WEB.DE, Posteo, mailbox.org, iCloud, Telekom, Yahoo, Fastmail …)
+- Mehrere IMAP-Konten, Serverdaten bekannter Anbieter werden automatisch eingetragen (Gmail, GMX, WEB.DE, Posteo, mailbox.org, iCloud, Telekom, Yahoo, Fastmail …)
 - Drei Spalten wie Apple Mail: Postfächer · Nachrichtenliste mit Vorschau · Leseansicht
 - Antworten, Allen antworten, Weiterleiten, Schnellantwort direkt unter der Nachricht
 - Anhänge senden und speichern, Links anklickbar
 - Archivieren, Löschen (Papierkorb), Werbung, Markieren, Filter „ungelesen“ / „markiert“, Suche
 - Rotes LED-Display: ungelesen / gesamt, Abrufstatus, Lauflicht beim Synchronisieren
 - Abruf alle 2 Minuten, GNOME-Benachrichtigung bei neuen E-Mails
+- **Signatur** pro Konto (mehrzeilig, unter „konto“ → „03 Signatur“): bei neuen Mails mit dem Standard-Trenner „-- “, bei Antworten/Weiterleitungen über dem Zitat; auch in der Schnellantwort
 - Passwörter im GNOME-Schlüsselbund bzw. macOS-Schlüsselbund
 - Startet maximiert mit GNOME-Titelleiste, F11 = Vollbild
+
+## Sicherheit
+
+- **Nur verschlüsselt:** IMAP und SMTP wahlweise mit SSL/TLS oder STARTTLS (pro Server einstellbar). Bietet ein Server kein STARTTLS an, bricht MAIL-1 ab – es gibt keinen unverschlüsselten Rückfall.
+- **Zertifikate werden immer geprüft**, mindestens TLS 1.2.
+- **Zeitlimits:** 20 s Verbindungsaufbau, 90 s je Lese-/Schreibvorgang – ein hängender Server blockiert das Programm nicht.
+- **Anmeldung:** Passwörter mit Umlauten über AUTHENTICATE PLAIN (UTF-8), sonst LOGIN.
+- **Löschen** verschiebt immer in den Papierkorb; endgültig nur im Papierkorb nach Rückfrage.
+- Passwörter liegen im Schlüsselbund; ohne Schlüsselbund in einer Datei, die nur du lesen kannst (0600), mit Hinweis.
+- Jede Änderung wird auf GitHub gegen einen echten Mailserver getestet (Zertifikatsprüfung, falsches Passwort, STARTTLS-Pflicht, Versand + Empfang mit Signatur).
 
 ## Tastatur
 

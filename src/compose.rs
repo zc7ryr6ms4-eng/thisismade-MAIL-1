@@ -136,8 +136,8 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
             if let Some(tv) = tv_sig.borrow().as_ref() {
                 let buf = tv.buffer();
                 let text = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
-                if !old.is_empty() && old != new && text.contains(&old) {
-                    buf.set_text(&text.replacen(&old, &new, 1));
+                if let Some(t) = mail::swap_signature(&text, &old, &new) {
+                    buf.set_text(&t);
                 }
             }
         });
@@ -302,11 +302,17 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
                 win2.close();
                 return;
             }
-            let i = acc_idx.get();
-            let Some(account) = app.st.borrow().cfg.accounts.get(i).cloned() else {
+            // Konto über seine ID suchen – die Reihenfolge kann sich inzwischen geändert haben
+            let Some(id) = accounts.get(acc_idx.get()).map(|a| a.id.clone()) else {
                 status.set_text("Kein Konto eingerichtet.");
                 return;
             };
+            let found = app.st.borrow().cfg.accounts.iter().position(|a| a.id == id);
+            let Some(i) = found else {
+                status.set_text("Das Absenderkonto wurde inzwischen gelöscht.");
+                return;
+            };
+            let account = app.st.borrow().cfg.accounts[i].clone();
             if let Err(e) = mail::build_message(&account, &draft) {
                 status.set_text(&e);
                 return;
@@ -328,7 +334,7 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
             let win3 = win2.clone();
             let status = status.clone();
             let btn = btn.clone();
-            let answers = if i == acc_orig { draft.answers.clone() } else { None };
+            let answers = if acc_idx.get() == acc_orig { draft.answers.clone() } else { None };
             glib::spawn_future_local(async move {
                 if let Ok(res) = srx.recv().await {
                     match res {

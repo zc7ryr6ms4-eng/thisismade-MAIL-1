@@ -1,4 +1,13 @@
-## thisismade MAIL-1
+## thisismade MAIL-1 1.1.0
+
+**Neu in 1.1.0**
+- IMAP/SMTP nur verschlüsselt, Verschlüsselung pro Server wählbar (SSL/TLS | STARTTLS), STARTTLS ist Pflicht
+- Zeitlimits für Verbindungen, sichere Wiederverbindung ohne doppelte Ablagen
+- Löschen immer über den Papierkorb, endgültig nur mit Rückfrage
+- Signatur mehrzeilig, auch in der Schnellantwort; korrekt über Zitaten
+- Anmeldung mit Umlaut-Passwörtern (AUTHENTICATE PLAIN)
+- Fehler aus einem unabhängigen Code-Review behoben
+
 
 E-Mail-Programm in Rust (GTK4) im thisismade-Design: Aufbau wie Apple Mail, Gerätefront wie der thisismade CDP-2.
 
