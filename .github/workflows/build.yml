@@ -126,6 +126,20 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+      - name: Weitere Dateien (Quellcode, Icon, Vorschau, Prüfsummen)
+        run: |
+          TAG="${{ inputs.release_tag || github.ref_name }}"
+          V="${TAG#v}"
+          mkdir -p extra
+          git archive --format=zip --prefix=thisismade-MAIL-1/ -o "extra/thisismade-MAIL-1_${V}_quellcode.zip" HEAD
+          cp data/io.github.thisismade.mail1.svg extra/thisismade-mail-1-icon.svg
+          cp data/icon-512.png extra/thisismade-mail-1-icon-512.png
+          cp docs/vorschau.jpg extra/thisismade-mail-1-design-vorschau.jpg
+          cp docs/screenshot-ubuntu26.04.png extra/thisismade-mail-1-screenshot-ubuntu26.04.png
+          cp install.sh extra/
+          (cd artifacts && sha256sum deb-ubuntu/*.deb deb-debian/*.deb macos/*.dmg macos/*.pkg | sed 's#  [^ ]*/#  #') > extra/SHA256SUMS.txt
+          (cd extra && sha256sum *.zip install.sh) >> extra/SHA256SUMS.txt
+          cat extra/SHA256SUMS.txt
       - name: Release veröffentlichen
         uses: softprops/action-gh-release@v2
         with:
@@ -140,5 +154,4 @@ jobs:
             artifacts/deb-debian/*.deb
             artifacts/macos/*.dmg
             artifacts/macos/*.pkg
-            artifacts/screenshots-deb-ubuntu/*.png
-            install.sh
+            extra/*
