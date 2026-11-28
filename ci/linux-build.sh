@@ -14,6 +14,14 @@ appstreamcli validate --no-net data/io.github.thisismade.mail1.metainfo.xml || t
 
 # IMAP-Selbsttest gegen echten Server (GreenMail-Dienst des Workflows)
 if [[ -n "${IMAP_TEST:-}" ]]; then
+  # Konto mit Umlaut-Passwort über die JSON-API anlegen (UTF-8 garantiert)
+  if [[ -n "${MAIL1_SELFTEST_UMLAUT:-}" ]]; then
+    U="${MAIL1_SELFTEST_UMLAUT%%:*}"; P="${MAIL1_SELFTEST_UMLAUT#*:}"
+    for i in $(seq 1 30); do curl -sf http://greenmail:8080/api/service/readiness >/dev/null && break; sleep 1; done
+    curl -sS -X POST -H 'Content-Type: application/json; charset=utf-8' \
+      --data "{\"email\":\"$U@localhost\",\"login\":\"$U\",\"password\":\"$P\"}" \
+      http://greenmail:8080/api/user; echo
+  fi
   MAIL1_SELFTEST_IMAP="$IMAP_TEST" ./target/release/thisismade-mail-1
 fi
 

@@ -42,7 +42,7 @@ jobs:
           LC_ALL: C.UTF-8
           JAVA_TOOL_OPTIONS: "-Dfile.encoding=UTF-8 -Dsun.jnu.encoding=UTF-8"
           # echte Anmeldung mit Passwort (kein auth.disabled); zweites Konto mit Umlaut-Passwort
-          GREENMAIL_OPTS: "-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=mail1test:geheim@localhost,umlaut:Grüße-ß1@localhost -Dgreenmail.verbose"
+          GREENMAIL_OPTS: "-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=mail1test:geheim@localhost -Dgreenmail.verbose"
     steps:
       - name: Abhängigkeiten
         run: |
@@ -60,7 +60,7 @@ jobs:
           MAIL1_SELFTEST_SMTP: "3465"
           MAIL1_SELFTEST_STARTTLS: "3143"
           MAIL1_SELFTEST_SMTP_STARTTLS: "3025"
-          MAIL1_SELFTEST_UMLAUT: "umlaut:Grüße-ß1"
+          MAIL1_SELFTEST_UMLAUT: "umlaut2:Grüße-ß1"
         run: bash ci/linux-build.sh
       - uses: actions/upload-artifact@v4
         if: always()

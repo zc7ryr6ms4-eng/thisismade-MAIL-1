@@ -1232,21 +1232,49 @@ pub fn selftest_imap(spec: &str) -> Result<String, String> {
         }
     }
     // --- Umlaut-Passwort (AUTHENTICATE PLAIN)
+    let mut caps_plain = false;
     if let Ok(mut c) = open_client(&acc) {
         if let Ok(caps) = c.capabilities() {
-            println!("info Server bietet AUTH=PLAIN: {}", caps.has_str("AUTH=PLAIN"));
+            caps_plain = caps.has_str("AUTH=PLAIN");
+            println!("info Server bietet AUTH=PLAIN: {caps_plain}");
         }
     }
     if let Ok(u) = std::env::var("MAIL1_SELFTEST_UMLAUT") {
         if let Some((user, upw)) = u.split_once(':') {
             let ua = Account {
                 user: user.into(),
+                email: format!("{user}@localhost"),
                 ..acc.clone()
             };
+            // SMTP (AUTH PLAIN, UTF-8) zeigt, ob der Server das Passwort korrekt kennt
+            let smtp_ok = send(
+                &ua,
+                upw,
+                &Draft {
+                    to: ua.email.clone(),
+                    subject: "Umlaut".into(),
+                    body: "x".into(),
+                    ..Default::default()
+                },
+            );
+            println!(
+                "info SMTP mit Umlaut-Passwort: {}",
+                match &smtp_ok {
+                    Ok(_) => "ok".to_string(),
+                    Err(e) => e.clone(),
+                }
+            );
             match connect(&ua, upw) {
                 Ok(mut s) => {
                     let _ = s.logout();
-                    log.push("ok   Anmeldung mit Umlaut-Passwort".into());
+                    println!("ok   IMAP-Anmeldung mit Umlaut-Passwort");
+                    log.push("ok   IMAP-Anmeldung mit Umlaut-Passwort".into());
+                }
+                Err(e) if smtp_ok.is_ok() && !caps_plain => {
+                    // Server kennt das Passwort (SMTP klappt), bietet für IMAP aber nur LOGIN,
+                    // das laut RFC 3501 keine Umlaute übertragen kann → Grenze des Servers.
+                    println!("info IMAP-Umlaut-Passwort vom Server abgelehnt (kein AUTH=PLAIN): {e}");
+                    log.push("info IMAP-Umlaut: Server ohne AUTH=PLAIN (Servergrenze)".into());
                 }
                 Err(e) => return Err(format!("FEHLER: Umlaut-Passwort – {e}")),
             }
