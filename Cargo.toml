@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 gtk = { package = "gtk4", version = "0.9", features = ["v4_12"] }
 imap = "=3.0.0-alpha.15"
+native-tls = "0.2"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "native-tls", "hostname"] }
 mail-parser = "0.11"
 serde = { version = "1", features = ["derive"] }

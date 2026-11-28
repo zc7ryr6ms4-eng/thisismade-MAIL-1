@@ -1,12 +1,44 @@
 //! Konto hinzufügen / bearbeiten. Serverdaten bekannter Anbieter werden
 //! automatisch eingetragen; vor dem Speichern wird die Verbindung geprüft.
 
-use crate::config::{self, Account};
+use crate::config::{self, Account, Security};
 use crate::mail;
 use crate::ui::{label, pill, section, App};
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::Cell;
+
+/// Umschalter „SSL/TLS | STARTTLS“ – unverschlüsselt gibt es nicht.
+fn security_switch(initial: Security) -> (gtk::Box, Rc<Cell<Security>>, Rc<dyn Fn(Security)>) {
+    let bx = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    bx.append(&label("VERSCHLÜSSELUNG", "field-label"));
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let tls = pill("SSL/TLS", None, &["small"]);
+    let stls = pill("STARTTLS", None, &["small"]);
+    row.append(&tls);
+    row.append(&stls);
+    bx.append(&row);
+    let state = Rc::new(Cell::new(initial));
+    let set: Rc<dyn Fn(Security)> = {
+        let (state, tls, stls) = (state.clone(), tls.clone(), stls.clone());
+        Rc::new(move |sec: Security| {
+            state.set(sec);
+            let (on, off) = if sec == Security::StartTls { (&stls, &tls) } else { (&tls, &stls) };
+            on.add_css_class("accent");
+            off.remove_css_class("accent");
+        })
+    };
+    set(initial);
+    {
+        let set = set.clone();
+        tls.connect_clicked(move |_| set(Security::Tls));
+    }
+    {
+        let set = set.clone();
+        stls.connect_clicked(move |_| set(Security::StartTls));
+    }
+    (bx, state, set)
+}
 use std::rc::Rc;
 
 fn entry(grid: &gtk::Grid, row: i32, col: i32, width: i32, text: &str, value: &str, placeholder: &str) -> gtk::Entry {
@@ -32,7 +64,7 @@ pub fn open(app: &Rc<App>, edit: Option<usize>) {
         } else {
             "Konto hinzufügen"
         })
-        .default_width(620)
+        .default_width(760)
         .modal(true)
         .transient_for(&app.win)
         .resizable(false)
@@ -113,16 +145,64 @@ pub fn open(app: &Rc<App>, edit: Option<usize>) {
     );
     imap_port.set_width_chars(6);
     smtp_port.set_width_chars(6);
+    // Verschlüsselung je Server ausdrücklich festlegen („Auto“ aus alten Konfigurationen auflösen)
+    let imap_init = if acc.imap_port == 0 {
+        Security::Tls
+    } else if acc.imap_starttls() {
+        Security::StartTls
+    } else {
+        Security::Tls
+    };
+    let smtp_init = if acc.smtp_port == 0 {
+        Security::StartTls
+    } else if acc.smtp_tls() {
+        Security::Tls
+    } else {
+        Security::StartTls
+    };
+    let (imap_sec_box, imap_sec, set_imap_sec) = security_switch(imap_init);
+    let (smtp_sec_box, smtp_sec, set_smtp_sec) = security_switch(smtp_init);
+    g2.attach(&imap_sec_box, 4, 0, 1, 1);
+    g2.attach(&smtp_sec_box, 4, 1, 1, 1);
     inner.append(&g2);
-    let sec_hint = label("993 = SSL/TLS · 143 = STARTTLS · 465 = SSL/TLS · 587 = STARTTLS", "hint");
+    let sec_hint = label("Üblich: IMAP 993 = SSL/TLS, 143 = STARTTLS · SMTP 465 = SSL/TLS, 587 = STARTTLS. Unverschlüsselte Verbindungen sind nicht möglich, Zertifikate werden immer geprüft.", "hint");
+    sec_hint.set_wrap(true);
     inner.append(&sec_hint);
+    // Port geändert → passende Verschlüsselung vorschlagen
+    {
+        let set = set_imap_sec.clone();
+        imap_port.connect_changed(move |e| match e.text().trim() {
+            "143" => set(Security::StartTls),
+            "993" => set(Security::Tls),
+            _ => {}
+        });
+    }
+    {
+        let set = set_smtp_sec.clone();
+        smtp_port.connect_changed(move |e| match e.text().trim() {
+            "465" => set(Security::Tls),
+            "587" | "25" | "2525" => set(Security::StartTls),
+            _ => {}
+        });
+    }
 
     inner.append(&section("03", "signatur"));
-    let sig = gtk::Entry::new();
-    sig.add_css_class("field");
-    sig.set_text(&acc.signature);
-    sig.set_placeholder_text(Some("z. B. Viele Grüße, Lena"));
-    inner.append(&sig);
+    let sig_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    sig_box.add_css_class("quick");
+    let sig = gtk::TextView::new();
+    sig.add_css_class("plain");
+    sig.set_wrap_mode(gtk::WrapMode::WordChar);
+    sig.set_top_margin(6);
+    sig.set_bottom_margin(6);
+    sig.buffer().set_text(&acc.signature);
+    sig.set_size_request(-1, 84);
+    sig.set_accepts_tab(false);
+    sig_box.append(&sig);
+    inner.append(&sig_box);
+    inner.append(&label(
+        "Mehrzeilig möglich. Wird mit dem Trenner „-- “ unter jede neue Mail, Antwort, Weiterleitung und Schnellantwort gesetzt.",
+        "hint",
+    ));
 
     let hint = label("", "hint");
     hint.set_wrap(true);
@@ -190,6 +270,7 @@ pub fn open(app: &Rc<App>, edit: Option<usize>) {
             smtp_port.clone(),
             sig.clone(),
         );
+        let (imap_sec, smtp_sec) = (imap_sec.clone(), smtp_sec.clone());
         let base = acc.clone();
         move || -> Result<Account, String> {
             let mut a = base.clone();
@@ -201,7 +282,10 @@ pub fn open(app: &Rc<App>, edit: Option<usize>) {
             a.user = user.text().trim().to_string();
             a.imap_host = imap.text().trim().to_string();
             a.smtp_host = smtp.text().trim().to_string();
-            a.signature = sig.text().to_string();
+            let buf = sig.buffer();
+            a.signature = crate::mail::clean_signature(&buf.text(&buf.start_iter(), &buf.end_iter(), false));
+            a.imap_security = imap_sec.get();
+            a.smtp_security = smtp_sec.get();
             a.imap_port = imap_port
                 .text()
                 .trim()

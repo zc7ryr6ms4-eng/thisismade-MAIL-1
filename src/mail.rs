@@ -4,7 +4,9 @@
 
 use crate::config::Account;
 use mail_parser::{MessageParser, MimeHeaders};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc;
+use std::time::Duration;
 
 type Session = imap::Session<imap::Connection>;
 
@@ -343,23 +345,122 @@ impl From<String> for E {
     }
 }
 
-pub fn connect(acc: &Account, pw: &str) -> Result<Session, String> {
-    let mode = if acc.imap_starttls() {
-        imap::ConnectionMode::StartTls
+/// Zeitlimits: Verbindungsaufbau und jede einzelne Lese-/Schreiboperation.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+pub const IO_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// AUTHENTICATE PLAIN (RFC 4616) – für Zugangsdaten mit Umlauten u. Ä.,
+/// die im IMAP-Befehl LOGIN nicht zuverlässig übertragen werden.
+struct Plain<'a> {
+    user: &'a str,
+    pw: &'a str,
+}
+
+impl imap::Authenticator for Plain<'_> {
+    type Response = Vec<u8>;
+    fn process(&self, _challenge: &[u8]) -> Vec<u8> {
+        let mut v = Vec::with_capacity(self.user.len() + self.pw.len() + 2);
+        v.push(0);
+        v.extend_from_slice(self.user.as_bytes());
+        v.push(0);
+        v.extend_from_slice(self.pw.as_bytes());
+        v
+    }
+}
+
+fn tcp_connect(host: &str, port: u16) -> Result<TcpStream, String> {
+    if host.is_empty() {
+        return Err("Kein Server angegeben".into());
+    }
+    let addrs: Vec<_> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("Server {host} nicht gefunden – {e}"))?
+        .collect();
+    let mut last = format!("Server {host} nicht gefunden");
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(tcp) => {
+                tcp.set_read_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
+                tcp.set_write_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
+                let _ = tcp.set_nodelay(true);
+                return Ok(tcp);
+            }
+            Err(e) => last = format!("Keine Verbindung zu {host}:{port} – {e}"),
+        }
+    }
+    Err(last)
+}
+
+fn tls_connector(insecure: bool) -> Result<native_tls::TlsConnector, String> {
+    native_tls::TlsConnector::builder()
+        .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
+        .danger_accept_invalid_certs(insecure)
+        .danger_accept_invalid_hostnames(insecure)
+        .build()
+        .map_err(|e| format!("TLS nicht verfügbar – {e}"))
+}
+
+/// Baut eine verschlüsselte IMAP-Verbindung auf. Es gibt keinen unverschlüsselten
+/// Weg: Bietet ein Server bei STARTTLS dieses nicht an, wird abgebrochen.
+pub fn open_client(acc: &Account) -> Result<imap::Client<imap::Connection>, String> {
+    let host = acc.imap_host.trim();
+    let port = acc.imap_port;
+    let tcp = tcp_connect(host, port)?;
+    let tls = tls_connector(acc.insecure)?;
+    let tls_err = |e: native_tls::HandshakeError<TcpStream>| format!("TLS-Verbindung zu {host}:{port} fehlgeschlagen – {e}");
+    if acc.imap_starttls() {
+        let mut plain = imap::Client::new(tcp);
+        plain
+            .read_greeting()
+            .map_err(|e| format!("{host}:{port} antwortet nicht wie ein IMAP-Server – {e}"))?;
+        let caps = plain.capabilities().map_err(|e| e.to_string())?;
+        if !caps.has_str("STARTTLS") {
+            return Err(format!(
+                "{host}:{port} bietet kein STARTTLS an – unverschlüsselt wird nicht verbunden."
+            ));
+        }
+        plain
+            .run_command_and_check_ok("STARTTLS")
+            .map_err(|e| format!("STARTTLS abgelehnt – {e}"))?;
+        let tcp = plain.into_inner().map_err(|e| e.to_string())?;
+        let stream = tls.connect(host, tcp).map_err(tls_err)?;
+        let mut client = imap::Client::new(Box::new(stream) as imap::Connection);
+        client.greeting_read = true; // nach STARTTLS folgt keine neue Begrüßung
+        Ok(client)
     } else {
-        imap::ConnectionMode::Tls
-    };
-    let client = imap::ClientBuilder::new(acc.imap_host.trim(), acc.imap_port)
-        .mode(mode)
-        .danger_skip_tls_verify(acc.insecure)
-        .connect()
-        .map_err(|e| format!("Keine Verbindung zu {}:{} – {e}", acc.imap_host, acc.imap_port))?;
-    let user = if acc.user.trim().is_empty() {
+        let stream = tls.connect(host, tcp).map_err(tls_err)?;
+        let mut client = imap::Client::new(Box::new(stream) as imap::Connection);
+        client
+            .read_greeting()
+            .map_err(|e| format!("{host}:{port} antwortet nicht wie ein IMAP-Server – {e}"))?;
+        Ok(client)
+    }
+}
+
+pub fn login_user(acc: &Account) -> &str {
+    if acc.user.trim().is_empty() {
         acc.email.trim()
     } else {
         acc.user.trim()
+    }
+}
+
+pub fn connect(acc: &Account, pw: &str) -> Result<Session, String> {
+    let mut client = open_client(acc)?;
+    let user = login_user(acc);
+    let ascii = user.is_ascii() && pw.is_ascii();
+    let plain_ok = !ascii && client.capabilities().map(|c| c.has_str("AUTH=PLAIN")).unwrap_or(false);
+    let res = if plain_ok {
+        client.authenticate("PLAIN", &Plain { user, pw }).map_err(|(e, _)| e)
+    } else {
+        client.login(user, pw).map_err(|(e, _)| e)
     };
-    client.login(user, pw).map_err(|(e, _)| format!("Anmeldung fehlgeschlagen – {e}"))
+    res.map_err(|e| match e {
+        imap::Error::No(_) | imap::Error::Bad(_) => {
+            "Anmeldung abgelehnt – Benutzername oder Passwort falsch (bei Gmail/iCloud/Yahoo ein App-Passwort verwenden).".to_string()
+        }
+        other => format!("Anmeldung fehlgeschlagen – {other}"),
+    })
 }
 
 pub struct Worker {
@@ -716,6 +817,11 @@ pub fn spawn(idx: usize, acc: Account, pw: String, tx: async_channel::Sender<Ev>
                 w.send(Ev::Busy(idx, true));
                 if let Err(e) = w.exec(&cmd) {
                     w.send(Ev::Error(idx, e));
+                    // Fehlgeschlagene Änderung (Löschen/Verschieben/Flag): Liste vom Server
+                    // neu laden, damit die Anzeige wieder dem echten Stand entspricht.
+                    if let Cmd::MoveRole(f, ..) | Cmd::Delete(f, _) | Cmd::Flag(f, ..) = &cmd {
+                        let _ = w.exec(&Cmd::Open(f.clone()));
+                    }
                 }
                 w.send(Ev::Busy(idx, false));
             }
@@ -777,11 +883,7 @@ fn transport(acc: &Account, pw: &str) -> Result<lettre::SmtpTransport, String> {
     use lettre::transport::smtp::authentication::Credentials;
     use lettre::transport::smtp::client::{Tls, TlsParameters};
     let host = acc.smtp_host.trim();
-    let user = if acc.user.trim().is_empty() {
-        acc.email.trim()
-    } else {
-        acc.user.trim()
-    };
+    let user = login_user(acc);
     let tls = TlsParameters::builder(host.to_string())
         .dangerous_accept_invalid_certs(acc.insecure)
         .build()
@@ -791,7 +893,7 @@ fn transport(acc: &Account, pw: &str) -> Result<lettre::SmtpTransport, String> {
         .port(acc.smtp_port)
         .tls(tls)
         .credentials(Credentials::new(user.to_string(), pw.to_string()))
-        .timeout(Some(std::time::Duration::from_secs(40)))
+        .timeout(Some(Duration::from_secs(60)))
         .build())
 }
 
@@ -815,6 +917,41 @@ pub fn test_account(acc: &Account, pw: &str) -> Result<(), String> {
         return Err(format!("SMTP-Server {}:{} antwortet nicht.", acc.smtp_host, acc.smtp_port));
     }
     Ok(())
+}
+
+// ------------------------------------------------------------------ Signatur
+
+/// Bereinigt eine Signatur: Zeilenenden vereinheitlichen, einen vom Nutzer
+/// selbst getippten Trenner „-- “ entfernen, Leerzeilen am Rand kürzen.
+pub fn clean_signature(sig: &str) -> String {
+    let sig = sig.replace("\r\n", "\n");
+    let mut lines: Vec<&str> = sig.lines().collect();
+    while lines.first().is_some_and(|l| l.trim().is_empty()) {
+        lines.remove(0);
+    }
+    if lines.first().is_some_and(|l| l.trim_end() == "--") {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    lines.iter().map(|l| l.trim_end()).collect::<Vec<_>>().join("\n")
+}
+
+/// Text + Signatur (mit Standard-Trenner „-- “) + Rest (z. B. Zitat).
+/// Die Signatur steht damit immer über dem zitierten Text.
+pub fn with_signature(top: &str, rest: &str, sig: &str) -> String {
+    let sig = clean_signature(sig);
+    if sig.is_empty() {
+        return format!("{top}{rest}");
+    }
+    let top = top.trim_end();
+    let block = format!("-- \n{sig}");
+    if top.is_empty() {
+        format!("\n\n{block}{rest}")
+    } else {
+        format!("{top}\n\n{block}{rest}")
+    }
 }
 
 // ------------------------------------------------------------------ Antworten / Weiterleiten
@@ -898,34 +1035,121 @@ pub fn forward_draft(m: &Full, when: &str) -> Draft {
     }
 }
 
-// ------------------------------------------------------------------ Selbsttest (CI, echter IMAP-Server)
+// ------------------------------------------------------------------ Selbsttest (CI, echter Server)
 
-/// MAIL1_SELFTEST_IMAP=host:port:user:pass – prüft Anmelden, Ordner, Ablegen,
-/// Liste, Inhalt, Flags und Verschieben gegen einen echten Server.
+fn drain(rx: &async_channel::Receiver<Ev>) -> Vec<Ev> {
+    let mut v = vec![];
+    while let Ok(ev) = rx.try_recv() {
+        v.push(ev);
+    }
+    v
+}
+
+fn check(ok: bool, what: &str, log: &mut Vec<String>) -> Result<(), String> {
+    if ok {
+        log.push(format!("ok   {what}"));
+        Ok(())
+    } else {
+        Err(format!("FEHLER: {what}"))
+    }
+}
+
+/// MAIL1_SELFTEST_IMAP=host:imapport:user:pass  (IMAP mit SSL/TLS)
+/// optional MAIL1_SELFTEST_SMTP=port            (SMTP mit SSL/TLS, z. B. 3465)
+/// optional MAIL1_SELFTEST_STARTTLS=imapport    (IMAP-Port für den STARTTLS-Test, z. B. 3143)
+/// optional MAIL1_SELFTEST_UMLAUT=user:pass     (zweites Konto mit Umlaut-Passwort)
+///
+/// Prüft gegen einen echten Server (GreenMail in der CI): Anmelden, falsches Passwort,
+/// Zertifikatsprüfung, STARTTLS-Pflicht, Ordner, Ablegen, Liste, Inhalt, Anhang,
+/// Flags, Verschieben ins Archiv, SMTP-Versand mit Signatur und Empfang.
 pub fn selftest_imap(spec: &str) -> Result<String, String> {
     let parts: Vec<&str> = spec.splitn(4, ':').collect();
     if parts.len() != 4 {
         return Err("Format: host:port:user:pass".into());
     }
+    let mut log: Vec<String> = vec![];
+    let host = parts[0];
     let acc = Account {
         id: "selftest".into(),
-        name: "Selbsttest".into(),
+        name: "Selbst Test".into(),
         email: format!("{}@localhost", parts[2]),
         user: parts[2].into(),
-        imap_host: parts[0].into(),
+        imap_host: host.into(),
         imap_port: parts[1].parse().map_err(|_| "Port")?,
-        smtp_host: parts[0].into(),
-        smtp_port: 587,
+        imap_security: crate::config::Security::Tls,
+        smtp_host: host.into(),
+        smtp_port: std::env::var("MAIL1_SELFTEST_SMTP")
+            .ok()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(3465),
+        smtp_security: crate::config::Security::Tls,
         insecure: true,
+        signature: "Selbsttest-Signatur\nthisismade MAIL-1".into(),
         ..Default::default()
     };
+    let pw = parts[3];
+
+    // --- Sicherheit: Zertifikat wird geprüft (selbstsigniert → muss scheitern)
+    let strict = Account {
+        insecure: false,
+        ..acc.clone()
+    };
+    match connect(&strict, pw) {
+        Err(e) => check(e.contains("TLS"), &format!("ungültiges Zertifikat abgelehnt ({e})"), &mut log)?,
+        Ok(_) => return Err("FEHLER: Verbindung trotz ungültigem Zertifikat aufgebaut".into()),
+    }
+    // --- falsches Passwort → klare Ablehnung
+    match connect(&acc, "falsches-passwort") {
+        Err(e) => check(
+            e.contains("abgelehnt") || e.contains("fehlgeschlagen"),
+            &format!("falsches Passwort abgelehnt ({e})"),
+            &mut log,
+        )?,
+        Ok(_) => return Err("FEHLER: Anmeldung mit falschem Passwort akzeptiert".into()),
+    }
+    // --- STARTTLS: entweder verschlüsselt oder Abbruch – nie unverschlüsselt weiter
+    if let Some(p) = std::env::var("MAIL1_SELFTEST_STARTTLS").ok().and_then(|p| p.parse::<u16>().ok()) {
+        let st = Account {
+            imap_port: p,
+            imap_security: crate::config::Security::StartTls,
+            ..acc.clone()
+        };
+        match connect(&st, pw) {
+            Ok(mut s) => {
+                let _ = s.logout();
+                log.push("ok   STARTTLS: verschlüsselt verbunden und angemeldet".into());
+            }
+            Err(e) => check(
+                e.contains("kein STARTTLS") || e.contains("TLS"),
+                &format!("STARTTLS nicht möglich → kein unverschlüsselter Fallback ({e})"),
+                &mut log,
+            )?,
+        }
+    }
+    // --- Umlaut-Passwort (AUTHENTICATE PLAIN)
+    if let Ok(u) = std::env::var("MAIL1_SELFTEST_UMLAUT") {
+        if let Some((user, upw)) = u.split_once(':') {
+            let ua = Account {
+                user: user.into(),
+                ..acc.clone()
+            };
+            match connect(&ua, upw) {
+                Ok(mut s) => {
+                    let _ = s.logout();
+                    log.push("ok   Anmeldung mit Umlaut-Passwort".into());
+                }
+                Err(e) => return Err(format!("FEHLER: Umlaut-Passwort – {e}")),
+            }
+        }
+    }
+
     let (tx, rx) = async_channel::unbounded();
-    let mut w = Worker::new(0, acc.clone(), parts[3].into(), tx);
+    let mut w = Worker::new(0, acc.clone(), pw.into(), tx);
     let subject = "MAIL-1 Selbsttest Übermorgen";
     let d = Draft {
         to: "test@localhost".into(),
         subject: subject.into(),
-        body: "Hallo,\n\ndas ist ein Test mit Umlauten: äöü ß.\n\n-- \nSignatur".into(),
+        body: "Hallo,\n\ndas ist ein Test mit Umlauten: äöü ß.".into(),
         attachments: vec![Attachment {
             name: "notiz.txt".into(),
             mime: "text/plain".into(),
@@ -938,27 +1162,22 @@ pub fn selftest_imap(spec: &str) -> Result<String, String> {
         let s = w.sess().map_err(|e| e.msg)?;
         s.append("INBOX", &raw).finish().map_err(|e| e.to_string())?;
     }
+    log.push("ok   Anmeldung (SSL/TLS) und Nachricht ablegen".into());
     w.exec(&Cmd::Sync)?;
     w.exec(&Cmd::Open("INBOX".into()))?;
     let mut uid = None;
-    let mut folders = 0;
     let mut got_body = false;
-    while let Ok(ev) = rx.try_recv() {
+    for ev in drain(&rx) {
         match ev {
-            Ev::Folders(_, f) => folders = f.len(),
             Ev::List(_, _, items) => uid = items.iter().find(|s| s.subject == subject).map(|s| (s.uid, s.attach)),
             Ev::Bodies(_, _, b) => got_body = b.iter().any(|f| f.text.contains("äöü") && f.attachments.len() == 1),
             Ev::Error(_, e) => return Err(e),
             _ => {}
         }
     }
-    let (uid, attach) = uid.ok_or("Testnachricht nicht in der Liste")?;
-    if !attach {
-        return Err("Anhang nicht erkannt".into());
-    }
-    if !got_body {
-        return Err("Inhalt/Anhang nicht korrekt geladen".into());
-    }
+    let (uid, attach) = uid.ok_or("FEHLER: Testnachricht nicht in der Liste")?;
+    check(attach, "Anhang in der Liste erkannt", &mut log)?;
+    check(got_body, "Inhalt mit Umlauten und Anhang geladen", &mut log)?;
     w.exec(&Cmd::Flag("INBOX".into(), uid, "\\Flagged", true))?;
     w.exec(&Cmd::Body("INBOX".into(), uid))?;
     w.exec(&Cmd::MoveRole("INBOX".into(), uid, Role::Archive))?;
@@ -970,20 +1189,84 @@ pub fn selftest_imap(spec: &str) -> Result<String, String> {
         .map(|f| f.name.clone())
         .ok_or("Kein Archiv")?;
     w.exec(&Cmd::Open(archive.clone()))?;
-    let mut archived = false;
-    while let Ok(ev) = rx.try_recv() {
-        match ev {
-            Ev::List(_, f, items) if f == archive => archived = items.iter().any(|s| s.subject == subject && s.flagged),
-            Ev::Error(_, e) => return Err(e),
-            _ => {}
+    let archived = drain(&rx)
+        .into_iter()
+        .any(|ev| matches!(ev, Ev::List(_, f, items) if f == archive && items.iter().any(|s| s.subject == subject && s.flagged)));
+    check(archived, "markiert + ins Archiv verschoben", &mut log)?;
+
+    // Verbindungsabbruch simulieren: Sitzung wegwerfen, nächster Befehl muss neu verbinden
+    w.session = None;
+    w.exec(&Cmd::Open("INBOX".into()))?;
+    check(
+        !drain(&rx).iter().any(|e| matches!(e, Ev::Error(..))),
+        "Wiederverbindung nach Abbruch",
+        &mut log,
+    )?;
+
+    // --- SMTP: verschlüsselt senden (mit Signatur), dann per IMAP empfangen
+    if std::env::var("MAIL1_SELFTEST_SMTP").is_ok() {
+        let smtp_subject = "MAIL-1 SMTP-Test Grüße";
+        let sd = Draft {
+            to: acc.email.clone(),
+            subject: smtp_subject.into(),
+            body: with_signature("Gesendet über SMTP mit SSL/TLS. äöü", "", &acc.signature),
+            ..Default::default()
+        };
+        // falsches Passwort muss scheitern
+        check(
+            send(&acc, "falsches-passwort", &sd).is_err(),
+            "SMTP lehnt falsches Passwort ab",
+            &mut log,
+        )?;
+        // ungültiges Zertifikat muss scheitern
+        check(send(&strict, pw, &sd).is_err(), "SMTP verweigert ungültiges Zertifikat", &mut log)?;
+        let sent_raw = send(&acc, pw, &sd)?;
+        log.push("ok   SMTP-Versand (SSL/TLS, Anmeldung)".into());
+        w.exec(&Cmd::StoreSent(sent_raw))?;
+        let mut found: Option<Full> = None;
+        for _ in 0..20 {
+            w.exec(&Cmd::Open("INBOX".into()))?;
+            let mut list_uid = None;
+            for ev in drain(&rx) {
+                match ev {
+                    Ev::List(_, _, items) => list_uid = items.iter().find(|s| s.subject == smtp_subject).map(|s| s.uid),
+                    Ev::Bodies(_, _, b) => {
+                        if let Some(f) = b.into_iter().find(|f| f.subject == smtp_subject) {
+                            found = Some(f);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if found.is_none() {
+                if let Some(u) = list_uid {
+                    w.exec(&Cmd::Body("INBOX".into(), u))?;
+                    for ev in drain(&rx) {
+                        if let Ev::Body(_, _, f) = ev {
+                            found = Some(f);
+                        }
+                    }
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
         }
+        let f = found.ok_or("FEHLER: per SMTP gesendete Mail kam nicht an")?;
+        check(f.text.contains("äöü"), "empfangene Mail: Umlaute korrekt", &mut log)?;
+        check(
+            f.text.contains("-- \nSelbsttest-Signatur\nthisismade MAIL-1"),
+            "empfangene Mail: Signatur mit Trenner „-- “",
+            &mut log,
+        )?;
+        check(f.from_name == "Selbst Test", "empfangene Mail: Absendername", &mut log)?;
+        w.exec(&Cmd::Sync)?;
+        let sent_ok = w.folders.iter().any(|x| x.role == Role::Sent && x.total > 0);
+        check(sent_ok, "Kopie im Ordner „Gesendet“", &mut log)?;
     }
-    if !archived {
-        return Err("Verschieben ins Archiv (mit Markierung) fehlgeschlagen".into());
-    }
-    w.exec(&Cmd::StoreSent(raw))?;
     w.logout();
-    Ok(format!("ordner={folders} uid={uid} archiv={archive}"))
+    Ok(format!("\n{}", log.join("\n")))
 }
 
 #[cfg(test)]
@@ -1031,6 +1314,19 @@ mod tests {
         assert_eq!(r.in_reply_to, "<abc@example.org>");
         assert!(r.body.contains("> Hallo,"));
         assert_eq!(forward_draft(&f, "x").subject, "Fwd: Grüße");
+    }
+
+    #[test]
+    fn signature() {
+        assert_eq!(clean_signature("-- \r\nLena\r\nStudio  \n\n"), "Lena\nStudio");
+        assert_eq!(with_signature("", "", "  "), "");
+        assert_eq!(with_signature("", "", "Lena"), "\n\n-- \nLena");
+        assert_eq!(
+            with_signature("Danke!\n", "\n\nAm X schrieb Y:\n> a\n", "Lena\nStudio"),
+            "Danke!\n\n-- \nLena\nStudio\n\nAm X schrieb Y:\n> a\n"
+        );
+        // Vorschau schneidet die Signatur ab
+        assert_eq!(preview_of(&with_signature("Hallo", "", "Lena")), "Hallo");
     }
 
     #[test]

@@ -7,6 +7,28 @@ use std::path::PathBuf;
 
 pub const KEYRING_SERVICE: &str = "thisismade-mail-1";
 
+/// Verschlüsselung einer Verbindung. Unverschlüsselt gibt es bewusst nicht.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Security {
+    /// aus dem Port abgeleitet (ältere Konfigurationen)
+    #[default]
+    Auto,
+    /// SSL/TLS ab dem ersten Byte (IMAP 993, SMTP 465)
+    Tls,
+    /// erst unverschlüsselt verbinden, dann STARTTLS – ist Pflicht, sonst Abbruch
+    StartTls,
+}
+
+impl Security {
+    pub fn label(self) -> &'static str {
+        match self {
+            Security::Tls => "SSL/TLS",
+            Security::StartTls => "STARTTLS",
+            Security::Auto => "automatisch",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Account {
@@ -18,6 +40,8 @@ pub struct Account {
     pub imap_port: u16,
     pub smtp_host: String,
     pub smtp_port: u16,
+    pub imap_security: Security,
+    pub smtp_security: Security,
     /// Nur für Tests mit selbstsignierten Zertifikaten (nicht in der Oberfläche).
     pub insecure: bool,
     /// Nur gesetzt, wenn kein Schlüsselbund verfügbar war.
@@ -33,11 +57,21 @@ impl Account {
             self.name.clone()
         }
     }
+    /// IMAP: STARTTLS statt direktem TLS?
     pub fn imap_starttls(&self) -> bool {
-        self.imap_port == 143
+        match self.imap_security {
+            Security::StartTls => true,
+            Security::Tls => false,
+            Security::Auto => self.imap_port == 143,
+        }
     }
+    /// SMTP: direktes TLS (statt STARTTLS)?
     pub fn smtp_tls(&self) -> bool {
-        self.smtp_port == 465
+        match self.smtp_security {
+            Security::Tls => true,
+            Security::StartTls => false,
+            Security::Auto => self.smtp_port == 465,
+        }
     }
 }
 
@@ -62,18 +96,38 @@ pub fn load() -> Config {
         .unwrap_or_default()
 }
 
+/// Speichert atomar: erst in eine Temporärdatei (Rechte 0600 ab dem Anlegen),
+/// dann umbenennen – ein Absturz hinterlässt nie eine halbe Konfiguration.
 pub fn save(cfg: &Config) -> Result<(), String> {
+    use std::io::Write;
     let dir = config_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    let path = config_file();
-    std::fs::write(&path, json).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     }
+    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    let path = config_file();
+    let tmp = dir.join("config.json.tmp");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp).map_err(|e| e.to_string())?;
+    f.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+    f.sync_all().map_err(|e| e.to_string())?;
+    drop(f);
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// true, wenn das Passwort im Schlüsselbund liegt (und nicht in der Datei).
+pub fn uses_keyring(acc: &Account) -> bool {
+    acc.plain_password.is_none()
 }
 
 pub fn new_id() -> String {
@@ -199,5 +253,28 @@ mod tests {
         let s = serde_json::to_string(&cfg).unwrap();
         let back: Config = serde_json::from_str(&s).unwrap();
         assert_eq!(back.accounts[0], cfg.accounts[0]);
+    }
+
+    #[test]
+    fn security() {
+        let mut a = Account {
+            imap_port: 993,
+            smtp_port: 587,
+            ..Default::default()
+        };
+        assert!(!a.imap_starttls() && !a.smtp_tls());
+        a.imap_port = 143;
+        a.smtp_port = 465;
+        assert!(a.imap_starttls() && a.smtp_tls());
+        // ungewöhnliche Ports: ausdrückliche Wahl gewinnt
+        a.imap_port = 3993;
+        a.smtp_port = 3465;
+        a.imap_security = Security::Tls;
+        a.smtp_security = Security::Tls;
+        assert!(!a.imap_starttls() && a.smtp_tls());
+        // alte Konfiguration ohne Felder → Auto
+        let old: Account = serde_json::from_str(r#"{"imap_port":143,"smtp_port":587}"#).unwrap();
+        assert_eq!(old.imap_security, Security::Auto);
+        assert!(old.imap_starttls() && !old.smtp_tls());
     }
 }

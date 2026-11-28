@@ -151,16 +151,7 @@ pub fn open(app: &Rc<App>, acc: usize, d: Draft, title: &str) {
     tv.set_left_margin(4);
     tv.set_right_margin(4);
     let sig = accounts.get(acc_idx.get()).map(|a| a.signature.clone()).unwrap_or_default();
-    let mut text = d.body.clone();
-    if !sig.trim().is_empty() {
-        let sig_block = format!("\n\n-- \n{}", sig.trim());
-        if text.trim().is_empty() {
-            text = sig_block;
-        } else {
-            // Signatur über dem Zitat
-            text = format!("{sig_block}{text}");
-        }
-    }
+    let text = mail::with_signature("", &d.body, &sig);
     tv.buffer().set_text(&text);
     tv.buffer().place_cursor(&tv.buffer().start_iter());
     let tscroll = gtk::ScrolledWindow::new();

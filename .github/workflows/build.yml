@@ -38,7 +38,8 @@ jobs:
       greenmail:
         image: greenmail/standalone:latest
         env:
-          GREENMAIL_OPTS: "-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.auth.disabled -Dgreenmail.verbose"
+          # echte Anmeldung mit Passwort (kein auth.disabled); zweites Konto mit Umlaut-Passwort
+          GREENMAIL_OPTS: "-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=mail1test:geheim@localhost,umlaut:Grüße-ß1@localhost -Dgreenmail.verbose"
     steps:
       - name: Abhängigkeiten
         run: |
@@ -53,6 +54,9 @@ jobs:
       - name: Bauen, testen, Wayland-Screenshot, .deb, Installation
         env:
           IMAP_TEST: "greenmail:3993:mail1test:geheim"
+          MAIL1_SELFTEST_SMTP: "3465"
+          MAIL1_SELFTEST_STARTTLS: "3143"
+          MAIL1_SELFTEST_UMLAUT: "umlaut:Grüße-ß1"
         run: bash ci/linux-build.sh
       - uses: actions/upload-artifact@v4
         if: always()

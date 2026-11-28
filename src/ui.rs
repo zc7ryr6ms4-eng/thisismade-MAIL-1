@@ -1468,9 +1468,18 @@ impl App {
         let att = att.clone();
         let win = self.win.clone();
         b.connect_clicked(move |_| {
+            // Dateiname aus der Mail entschärfen (keine Pfade, keine Steuerzeichen)
+            let safe: String = att
+                .name
+                .chars()
+                .map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c })
+                .collect::<String>()
+                .trim_start_matches('.')
+                .to_string();
+            let safe = if safe.is_empty() { "anhang".to_string() } else { safe };
             let dlg = gtk::FileDialog::builder()
                 .title("Anhang speichern")
-                .initial_name(att.name.as_str())
+                .initial_name(safe.as_str())
                 .modal(true)
                 .build();
             let data = att.data.clone();
@@ -1521,7 +1530,15 @@ impl App {
         }
         let Some((acc, _, full)) = self.selected_full() else { return };
         let mut d = mail::reply_draft(&full, &self.own_address(acc), false, &long_date(full.date));
-        d.body = format!("{}{}", text.trim(), d.body);
+        let sig = self
+            .st
+            .borrow()
+            .cfg
+            .accounts
+            .get(acc)
+            .map(|a| a.signature.clone())
+            .unwrap_or_default();
+        d.body = mail::with_signature(text.trim(), &d.body, &sig);
         if self.demo {
             self.quick.set_text("");
             self.flash("Demo-Modus: nicht gesendet");
