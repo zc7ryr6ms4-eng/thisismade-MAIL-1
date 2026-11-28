@@ -2,8 +2,7 @@
 
 <img src="data/icon-512.png" width="128" alt="thisismade MAIL-1 Icon">
 
-E-Mail-Programm in Rust für Ubuntu/GNOME im thisismade-Design (Aufbau wie Apple Mail, Gerätefront wie der thisismade CDP-2).
-
+E-Mail-Programm in Rust für Ubuntu/GNOME im thisismade-Design.
 ![Vorschau thisismade MAIL-1](docs/vorschau.jpg)
 
 *Design-Vorschau: Vollbild auf Ubuntu/GNOME*
