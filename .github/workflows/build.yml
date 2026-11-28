@@ -59,6 +59,7 @@ jobs:
           IMAP_TEST: "greenmail:3993:mail1test:geheim"
           MAIL1_SELFTEST_SMTP: "3465"
           MAIL1_SELFTEST_STARTTLS: "3143"
+          MAIL1_SELFTEST_SMTP_STARTTLS: "3025"
           MAIL1_SELFTEST_UMLAUT: "umlaut:Grüße-ß1"
         run: bash ci/linux-build.sh
       - uses: actions/upload-artifact@v4

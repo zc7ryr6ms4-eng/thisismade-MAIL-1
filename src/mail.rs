@@ -496,21 +496,24 @@ pub fn login_user(acc: &Account) -> &str {
 }
 
 pub fn connect(acc: &Account, pw: &str) -> Result<Session, String> {
-    let mut client = open_client(acc)?;
+    let client = open_client(acc)?;
     let user = login_user(acc);
-    let ascii = user.is_ascii() && pw.is_ascii();
-    let plain_ok = !ascii && client.capabilities().map(|c| c.has_str("AUTH=PLAIN")).unwrap_or(false);
-    let res = if plain_ok {
-        client.authenticate("PLAIN", &Plain { user, pw }).map_err(|(e, _)| e)
-    } else {
-        client.login(user, pw).map_err(|(e, _)| e)
-    };
-    res.map_err(|e| match e {
+    let refused = |e: imap::Error| match e {
         imap::Error::No(_) | imap::Error::Bad(_) => {
             "Anmeldung abgelehnt – Benutzername oder Passwort falsch (bei Gmail/iCloud/Yahoo ein App-Passwort verwenden).".to_string()
         }
         other => format!("Anmeldung fehlgeschlagen – {other}"),
-    })
+    };
+    if user.is_ascii() && pw.is_ascii() {
+        return client.login(user, pw).map_err(|(e, _)| refused(e));
+    }
+    // Umlaute u. Ä.: zuerst AUTHENTICATE PLAIN (UTF-8, RFC 4616), manche Server
+    // können das auch ohne es anzukündigen; lehnt der Server ab → LOGIN versuchen.
+    match client.authenticate("PLAIN", &Plain { user, pw }) {
+        Ok(sess) => Ok(sess),
+        Err((imap::Error::No(_) | imap::Error::Bad(_), client)) => client.login(user, pw).map_err(|(e, _)| refused(e)),
+        Err((e, _)) => Err(refused(e)),
+    }
 }
 
 pub struct Worker {
@@ -1327,6 +1330,34 @@ pub fn selftest_imap(spec: &str) -> Result<String, String> {
         )?;
         // ungültiges Zertifikat muss scheitern
         check(send(&strict, pw, &sd).is_err(), "SMTP verweigert ungültiges Zertifikat", &mut log)?;
+        if let Some(p) = std::env::var("MAIL1_SELFTEST_SMTP_STARTTLS")
+            .ok()
+            .and_then(|p| p.parse::<u16>().ok())
+        {
+            let st = Account {
+                smtp_port: p,
+                smtp_security: crate::config::Security::StartTls,
+                ..acc.clone()
+            };
+            match send(
+                &st,
+                pw,
+                &Draft {
+                    subject: "STARTTLS-Test".into(),
+                    ..sd.clone()
+                },
+            ) {
+                Ok(_) => {
+                    println!("ok   SMTP STARTTLS: verschlüsselt gesendet");
+                    log.push("ok   SMTP STARTTLS: verschlüsselt gesendet".into());
+                }
+                Err(e) => check(
+                    e.to_lowercase().contains("tls"),
+                    &format!("SMTP ohne STARTTLS → Abbruch statt unverschlüsselt ({e})"),
+                    &mut log,
+                )?,
+            }
+        }
         let sent_raw = send(&acc, pw, &sd)?;
         log.push("ok   SMTP-Versand (SSL/TLS, Anmeldung)".into());
         w.exec(&Cmd::StoreSent(sent_raw))?;
