@@ -1,7 +1,7 @@
 ## thisismade MAIL-1 1.6.1
 
 **Neu in 1.6.1**
-- Versionsnummer wird oben links neben dem Namen angezeigt
+- Versionsnummer wird oben links neben „MAIL-1“ angezeigt
 
 ## Version 1.6.0
 
