@@ -1,4 +1,9 @@
-## thisismade MAIL-1 1.6.0
+## thisismade MAIL-1 1.6.1
+
+**Neu in 1.6.1**
+- Versionsnummer wird oben links neben dem Namen angezeigt
+
+## Version 1.6.0
 
 **Neu in 1.6.0**
 - Ordner verwalten: Rechtsklick auf einen Ordner → „Neuer Unterordner“, „Umbenennen …“, „Löschen …“; Rechtsklick auf die Kontozeile oder Knopf „+ ordner“ → neuer Ordner

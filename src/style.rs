@@ -26,6 +26,10 @@ headerbar.mail1-hb {
 headerbar.mail1-hb:backdrop { background-color: #f4f4f2; }
 .brand-title { font-size: 22px; font-weight: 500; letter-spacing: -0.3px; }
 .brand-sub { font-size: 9.5px; color: #808085; letter-spacing: 1px; }
+.version-tag {
+  font-size: 10px; color: #ff6600; border: 1px solid #ff6600; border-radius: 8px;
+  padding: 0 6px; margin-top: 3px;
+}
 .vsep { min-width: 1px; min-height: 26px; background-color: #bdbdbf; margin: 0 4px; }
 
 button.pill {

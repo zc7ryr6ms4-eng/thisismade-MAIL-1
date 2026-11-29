@@ -323,7 +323,14 @@ impl App {
         }
         let brand = gtk::Box::new(gtk::Orientation::Vertical, 1);
         brand.set_valign(gtk::Align::Center);
-        brand.append(&label("thisismade", "brand-title"));
+        // Name + Versionsnummer nebeneinander
+        let name_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        name_row.append(&label("thisismade", "brand-title"));
+        let ver = label(&format!("v{}", env!("CARGO_PKG_VERSION")), "version-tag mono");
+        ver.set_valign(gtk::Align::Center);
+        ver.set_tooltip_text(Some(&format!("{APP_NAME} Version {}", env!("CARGO_PKG_VERSION"))));
+        name_row.append(&ver);
+        brand.append(&name_row);
         brand.append(&label("MAIL-1 / MAIL DECK", "brand-sub"));
         brand.set_size_request(214, -1);
         hb.pack_start(&brand);
